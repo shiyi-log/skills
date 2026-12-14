@@ -1,0 +1,4 @@
+interface:
+  display_name: "生产部署与回滚"
+  short_description: "按授权范围核对版本、备份、部署结果和回滚条件，记录上线证据"
+  default_prompt: "请使用 $production-deployment 根据本次版本和目标环境制定上线、验证和回滚方案。"

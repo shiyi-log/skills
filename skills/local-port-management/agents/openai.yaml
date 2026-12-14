@@ -1,0 +1,4 @@
+interface:
+  display_name: "本地开发端口管理"
+  short_description: "核对开发端口的项目归属、配置与实际绑定，处理启动冲突和端口调整"
+  default_prompt: "请使用 $local-port-management 检查当前项目的开发端口冲突，并给出可用的调整方案。"

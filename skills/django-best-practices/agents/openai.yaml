@@ -1,0 +1,4 @@
+interface:
+  display_name: "Django 开发与迁移"
+  short_description: "核对 Django 的模型、查询、接口、事务边界和数据迁移"
+  default_prompt: "请使用 $django-best-practices 检查这个 Django 项目的模型改动，补齐迁移和回归测试。"
