@@ -1,0 +1,4 @@
+interface:
+  display_name: "依赖升级"
+  short_description: "核对直接和传递依赖的版本约束，验证锁文件、干净安装与运行兼容性"
+  default_prompt: "请使用 $dependency-upgrade 在当前主版本内升级项目的日期库，检查锁文件并回归时区转换。"

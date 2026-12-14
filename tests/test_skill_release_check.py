@@ -86,6 +86,16 @@ class ReleaseCheckTests(unittest.TestCase):
         ui.write_text(UI + '  display_name: "另一名称"\n', encoding="utf-8")
         self.assertIn("重复字段", self.check("skills", code=1))
 
+    def test_unfinished_template(self) -> None:
+        for text in (
+            ENTRY.replace("用于检查技能示例。", '"[TODO: 添加技能说明]"'),
+            ENTRY.replace("正文。", "[TODO: 补充执行说明]"),
+        ):
+            self.entry.write_text(text, encoding="utf-8")
+            self.assertIn("占位", self.check("skills", code=1))
+        self.entry.write_text(ENTRY + "\n```md\n[TODO: 示例]\n```\n", encoding="utf-8")
+        self.check("skills")
+
     def test_icon_needs_to_be_installed(self) -> None:
         ui = self.skill / "agents/openai.yaml"
         ui.parent.mkdir()

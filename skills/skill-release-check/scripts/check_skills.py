@@ -56,6 +56,8 @@ def read_entry(folder: Path) -> str:
     desc = data.get("description")
     if not isinstance(desc, str) or not desc.strip() or len(desc) > 1024 or re.search(r"[<>]", desc):
         raise ValueError("description 应为非空文本，最多 1024 个字符且不含尖括号")
+    if desc.strip().startswith("[TODO:"):
+        raise ValueError("description 仍是初始化模板的占位文本")
     body = text[match.end() :]
     if not body.strip():
         raise ValueError("SKILL.md 缺少说明正文")
@@ -95,6 +97,12 @@ def check_links(path: Path, text: str, root: Path) -> set[Path]:
     """使用 Markdown 解析器跳过代码块，按源文件位置解析本地链接。"""
     targets = set()
     for token in MARKDOWN.parse(text):
+        if (
+            path.name == "SKILL.md"
+            and token.type == "inline"
+            and re.fullmatch(r"\[TODO:[^\n]*\]", token.content.strip())
+        ):
+            raise ValueError("SKILL.md 正文仍含初始化模板的占位段落")
         for child in token.children or []:
             if child.type not in ("link_open", "image"):
                 continue

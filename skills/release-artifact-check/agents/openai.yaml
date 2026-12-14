@@ -1,0 +1,4 @@
+interface:
+  display_name: "发布制品核验"
+  short_description: "按版本和平台比对发布清单、实际下载内容与安装后的运行版本"
+  default_prompt: "请使用 $release-artifact-check 核对指定版本的发布清单、实际下载包和安装结果，标出差异及未验证的平台。"

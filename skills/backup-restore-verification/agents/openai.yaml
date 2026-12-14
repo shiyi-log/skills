@@ -1,0 +1,4 @@
+interface:
+  display_name: "备份恢复验证"
+  short_description: "在隔离环境恢复备份，核对恢复点、附件一致性和业务可用时间"
+  default_prompt: "请使用 $backup-restore-verification 在全新隔离环境演练恢复，核对恢复点、业务数据与耗时，列出未验证范围。"

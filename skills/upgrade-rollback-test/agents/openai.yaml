@@ -1,0 +1,4 @@
+interface:
+  display_name: "升级与回滚测试"
+  short_description: "隔离验证新装、旧版升级和中断恢复，核对回滚后新增数据是否保留"
+  default_prompt: "请使用 $upgrade-rollback-test 在隔离环境验证从旧版升级和回滚，核对新增与修改的数据是否保留。"
