@@ -1,0 +1,4 @@
+interface:
+  display_name: "从 PR 到版本发布"
+  short_description: "核对候选提交、合并检查和版本标签，发布后验证远端制品"
+  default_prompt: "请使用 $pr-to-release 将这次改动通过 PR 合并并发布新版本，核对标签和附件。"

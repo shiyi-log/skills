@@ -1,0 +1,4 @@
+interface:
+  display_name: "项目验收"
+  short_description: "按需求验收页面、接口和数据结果，区分通过、阻塞与未验证项"
+  default_prompt: "请使用 $project-acceptance 验收这个项目的核心流程，给出证据和未验证范围。"

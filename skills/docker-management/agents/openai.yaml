@@ -1,0 +1,4 @@
+interface:
+  display_name: "Docker 资源与服务管理"
+  short_description: "核对 Compose 项目、服务和数据卷，管理容器变更与恢复"
+  default_prompt: "请使用 $docker-management 核对这个 Compose 项目的存储和服务状态，给出升级方案。"

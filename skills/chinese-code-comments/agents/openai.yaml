@@ -1,0 +1,4 @@
+interface:
+  display_name: "中文代码注释、提交与 PR"
+  short_description: "在各类项目中用中文撰写代码注释、Git 提交信息、PR 标题和说明。"
+  default_prompt: "使用 $chinese-code-comments，用中文撰写新增或修改的注释、提交信息及 PR 标题和说明。"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "项目审查"
+  short_description: "审查项目的业务实现、代码质量与测试缺口，逐项提供可复核证据"
+  default_prompt: "请使用 $project-review 审查这个项目的关键业务流程，按影响列出可复核的问题。"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Vue Vben Admin 二次开发"
+  short_description: "按项目实际版本开发后台页面、表单和权限路由，验证前后端联动"
+  default_prompt: "请使用 $vue-vben-admin 为现有后台补齐列表、编辑弹窗和权限控制，并验证交互。"
