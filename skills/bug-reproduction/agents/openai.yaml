@@ -1,0 +1,4 @@
+interface:
+  display_name: "缺陷复现与回归验证"
+  short_description: "缩小偶发故障的触发条件，用最小样例和对照组验证修复效果"
+  default_prompt: "请使用 $bug-reproduction 复现快速切换筛选条件后列表结果回退的问题，给出最小步骤和回归断言。"

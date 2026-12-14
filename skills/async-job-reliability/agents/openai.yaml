@@ -1,0 +1,4 @@
+interface:
+  display_name: "异步任务可靠性"
+  short_description: "核对任务重试与消费断点，复现重复和遗漏，确定可补跑的业务范围"
+  default_prompt: "请使用 $async-job-reliability 排查重启后的漏单和重复通知，给出隔离复现步骤及补跑清单，先不执行补跑。"
