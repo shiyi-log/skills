@@ -1,0 +1,4 @@
+interface:
+  display_name: "应用日志诊断"
+  short_description: "从应用报错和日志还原业务时间线，用对照证据区分失败原因与伴随告警"
+  default_prompt: "请使用 $log-diagnosis 根据这组脱敏日志还原预览失败的经过，列出已确认的原因和待核实的线索。"

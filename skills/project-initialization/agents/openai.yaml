@@ -1,0 +1,4 @@
+interface:
+  display_name: "项目初始化"
+  short_description: "保留已有文件，按目标技术栈打通首条流程并验证新用户能按文档运行"
+  default_prompt: "请使用 $project-initialization 保留现有原型，补齐启动入口和文档，并在干净环境中验证首条流程。"

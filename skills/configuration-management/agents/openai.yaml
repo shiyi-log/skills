@@ -1,0 +1,4 @@
+interface:
+  display_name: "配置差异核对"
+  short_description: "对照各环境的配置来源与生效状态，定位覆盖顺序和加载时机造成的差异"
+  default_prompt: "请使用 $configuration-management 核对两个环境的轮播设置，说明为什么文件已更新但播放间隔仍不一致。"

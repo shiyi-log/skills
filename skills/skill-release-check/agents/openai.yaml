@@ -1,0 +1,4 @@
+interface:
+  display_name: "技能发布前检查"
+  short_description: "检查技能结构、引用和安装包内容，验证新用户能否独立安装"
+  default_prompt: "请使用 $skill-release-check 验证这批技能的目录和安装说明，在临时目录试装并记录结果。"

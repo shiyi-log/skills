@@ -1,0 +1,4 @@
+interface:
+  display_name: "API 兼容性检查"
+  short_description: "对照新旧客户端和服务端，核对请求、响应、错误和分页行为"
+  default_prompt: "请使用 $api-contract-check 检查本次接口升级对旧客户端的影响，给出发布顺序和回归用例。"

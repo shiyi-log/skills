@@ -1,0 +1,4 @@
+interface:
+  display_name: "前端页面验收"
+  short_description: "在浏览器中核对页面布局、交互反馈和不同视口下的状态恢复"
+  default_prompt: "请使用 $frontend-acceptance 在宽屏和窄屏分别验收从详情返回列表后筛选、分页和焦点能否恢复。"
