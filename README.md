@@ -1,23 +1,23 @@
 # 中文开发技能集
 
-`v0.2.0` 收录了 26 个可独立安装的中文 Codex 技能，覆盖项目建设、代码审查、业务核对、版本发布和日常运维。每个目录都有一份 `SKILL.md`，可以先读流程，再选择要安装的技能。
+`v0.3.0` 收录了 27 个可独立安装的中文 Codex 技能，覆盖项目建设、代码审查、业务核对、版本发布和日常运维。每个目录都有一份 `SKILL.md`，可以先读流程，再选择要安装的技能。
 
 ## 安装
 
-从 [Releases](https://github.com/shiyi-log/skills/releases) 下载并解压 `skills-v0.2.0.zip`，从解压后的 `skills/` 目录中选择需要的技能，将各自的完整目录复制到 `$CODEX_HOME/skills/`（默认 `~/.codex/skills/`）。如有同名目录，先比较内容并保留本地修改。
+从 [Releases](https://github.com/shiyi-log/skills/releases) 下载并解压 `skills-v0.3.0.zip`，从解压后的 `skills-v0.3.0/skills/` 目录中选择需要的技能，将各自的完整目录复制到 `$CODEX_HOME/skills/`（默认 `~/.codex/skills/`）。如有同名目录，先比较内容并保留本地修改。
 
 如果使用 Codex 自带的技能安装器，可以在 macOS 或 Linux 终端执行下面的命令。把 `--path` 后的目录换成需要安装的技能，也可以一次列出多个目录。
 
 ```sh
 python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/install-skill-from-github.py" \
-  --repo shiyi-log/skills --ref v0.2.0 --path skills/project-review
+  --repo shiyi-log/skills --ref v0.3.0 --path skills/project-review
 ```
 
 在新的 Codex 会话中打开待审查的仓库，输入下面的请求。
 
 > 请使用 $project-review 对比当前分支与 main，重点检查订单重复提交是否会重复扣减库存。列出触发条件、代码位置和回归测试建议，先不要修改文件。
 
-## v0.2.0 的技能
+## v0.3.0 的技能
 
 ### 开发与协作
 
@@ -59,11 +59,18 @@ python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/inst
 | 技能 | 适用任务 |
 | --- | --- |
 | [pr-to-release](skills/pr-to-release/SKILL.md) | 跟踪 PR 审查、合并、分支同步和版本发布，核对标签与附件 |
+| [remote-branch-sync](skills/remote-branch-sync/SKILL.md) | 按授权核对本地与远端分支的提交关系，只做安全快进，附[同步报告模板](skills/remote-branch-sync/references/sync-report.md) |
 | [production-deployment](skills/production-deployment/SKILL.md) | 制定上线方案，核对备份、数据迁移、分批切换和回滚条件 |
 | [docker-management](skills/docker-management/SKILL.md) | 比对 Compose 配置和运行实例，排查容器重建后的挂载与数据问题 |
 | [local-port-management](skills/local-port-management/SKILL.md) | 核对本机端口归属、监听状态和代理配置，处理启动冲突 |
 | [resource-registration](skills/resource-registration/SKILL.md) | 登记虚拟机、容器、卷和目录，核对共享归属与活跃时长 |
 | [skill-release-check](skills/skill-release-check/SKILL.md) | 核对准备发布的技能清单，在临时目录中验证每个技能能否单独安装 |
+
+## 分支同步示例
+
+安装 `remote-branch-sync` 后，可以先只读核对同步方向和提交关系。各项目已有的分支角色、PR 审批、发布和部署规则仍然适用。
+
+> 请使用 $remote-branch-sync 比较本地 main 和组织仓库的 main，列出双方独有的提交数，并说明本地能否快进。只做预检，不更新分支。
 
 ## 离线对账示例
 
@@ -83,7 +90,7 @@ python3 skills/skill-release-check/scripts/check_skills.py skills --index README
 python3 -m unittest discover -s tests
 ```
 
-前两步会安装检查器依赖并核对技能入口、界面字段、文档引用和索引。最后一步运行检查器与离线对账脚本的回归测试。使用其他技能时无需安装这些依赖。
+前两步会安装检查器依赖并核对技能入口、界面字段、文档引用和索引。最后一步运行技能检查器、离线对账脚本和分支协作流程的回归测试。使用其他技能时无需安装这些依赖。
 
 ## 使用范围
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: "统一远端分支同步"
+  short_description: "核对目标、状态和提交关系，只按安全快进规则处理分支同步"
+  default_prompt: "请使用 $remote-branch-sync 核对项目的远端分支同步目标和提交关系，先做只读预检，遇到分叉、脏工作树、敏感内容或目标不明时停止并报告。"
