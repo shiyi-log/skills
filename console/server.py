@@ -1,20 +1,15 @@
 """本地技能控制台。静态资源和文件操作均由本机提供。"""
 
 import argparse
-import io
 import json
-import os
-import re
 import secrets
-import subprocess
-import tarfile
-import tempfile
 import threading
 import webbrowser
-from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from distribution import baseline
+from instance import codex_home, ensure_skills, instance_id
 from codex_state import CodexState, StateError
 from skill_editor import create_skill, edit_skill
 from skill_store import SkillStore, SkillError
@@ -34,31 +29,9 @@ ASSETS = {
 MAX_INPUT = 512 * 1024
 
 
-@contextmanager
-def baseline(repo: Path):
-    """只从本地标签读取发行文件，工作区中的临时修改不会成为恢复来源。"""
-    def git(*args):
-        return subprocess.check_output(
-            ["git", "-C", str(repo), *args], timeout=15, stderr=subprocess.DEVNULL,
-        )
-
-    with tempfile.TemporaryDirectory(prefix="skills-release-") as folder:
-        try:
-            tags = git("tag", "--list", "v*", "--sort=-v:refname").decode().splitlines()
-            tag = next(t for t in tags if re.fullmatch(r"v\d+\.\d+\.\d+", t))
-            export = git("archive", "--format=tar", f"refs/tags/{tag}", "--", "skills")
-            with tarfile.open(fileobj=io.BytesIO(export)) as archive:
-                if any(not (m.isfile() or m.isdir()) for m in archive):
-                    raise ValueError("异常的发行目录")
-                archive.extractall(folder, filter="data")
-            location = Path(folder) / "skills"
-        except (OSError, subprocess.SubprocessError, StopIteration, tarfile.TarError, ValueError):
-            location, tag = Path(folder) / "unavailable", ""
-        yield location, tag
-
-
 class Console:
     def __init__(self, home, release, version, state=None):
+        self.instance_id = instance_id(BASE.parent, home)
         self.store = SkillStore(home, release)
         self.state = state if state is not None else CodexState(home)
         self.version = version
@@ -91,6 +64,8 @@ class Console:
                     states = {}
             for item in rows:
                 item["enabled"] = states.get(item["id"])
+            if not self.version:
+                warning = (warning + " 未能核验正式版基准，暂按本地技能显示。请检查发行包或 Git 标签。").strip()
             return {"skills": rows, "version": self.version,
                     "path": self.display_path, "warning": warning}
         if action == "backups":
@@ -125,6 +100,8 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, bytes):
             body = json.dumps(body, ensure_ascii=False).encode()
         self.send_response(code)
+        if kind == "text/html":
+            self.send_header("X-Console-Instance", self.server.console.instance_id)
         self.send_header("Content-Type", kind + "; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -194,9 +171,8 @@ def main():
     parser.add_argument("--port", type=int, default=8428)
     parser.add_argument("--open", action="store_true", help="启动后打开浏览器")
     args = parser.parse_args()
-    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().absolute()
-    if not (home / "skills").is_dir():
-        parser.error("找不到用户技能目录，请先确认 CODEX_HOME。")
+    home = codex_home()
+    ensure_skills(home)
     with baseline(BASE.parent) as (release, version):
         with make_server(args.port, Console(home, release, version)) as server:
             url = f"http://127.0.0.1:{server.server_port}/"

@@ -10,6 +10,8 @@ import time
 import webbrowser
 from pathlib import Path
 
+from instance import codex_home, instance_id
+
 
 PROJECT = Path(__file__).resolve().parent.parent
 PORT = 8428
@@ -17,7 +19,7 @@ ADDRESS = ("127.0.0.1", PORT)
 URL = f"http://127.0.0.1:{PORT}/"
 
 
-def available():
+def available(expected):
     conn = http.client.HTTPConnection(*ADDRESS, timeout=5)
     try:
         conn.request("GET", "/")
@@ -25,6 +27,8 @@ def available():
         data = response.read(8192)
         if (response.status == 200 and b'<meta name="console-key"' in data
                 and b"Codex Skills" in data and b"/app.js" in data):
+            if response.getheader("X-Console-Instance") != expected:
+                raise SystemExit("检测到旧版控制台或不同项目、用户目录的实例。请核实后停止旧实例再打开。")
             return True
         raise SystemExit(f"端口 {PORT} 正在被其他服务使用，未作更改。")
     except ConnectionRefusedError:
@@ -50,7 +54,9 @@ def check_project():
 
 def main():
     check_project()
-    if not available():
+    home = codex_home()
+    expected = instance_id(PROJECT, home)
+    if not available(expected):
         # 在实际绑定前再探测一次，真正的并发冲突仍由监听套接字拒绝。
         with socket.socket() as probe:
             try:
@@ -60,13 +66,14 @@ def main():
                 raise SystemExit(f"无法绑定端口 {PORT}，没有停止任何其他进程。") from None
         env = dict(os.environ)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["CODEX_HOME"] = str(home)
         child = subprocess.Popen(
             [sys.executable, "-B", str(PROJECT / "console/server.py"), "--port", str(PORT)],
             cwd=PROJECT, env=env, start_new_session=True,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         deadline = time.monotonic() + 50
-        while not available():
+        while not available(expected):
             if child.poll() is not None or time.monotonic() > deadline:
                 raise SystemExit("启动未完成，请在项目目录运行 console/.venv/bin/python console/server.py 查看提示。")
             time.sleep(0.25)
