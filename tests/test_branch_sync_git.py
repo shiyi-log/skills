@@ -115,6 +115,25 @@ class BranchSyncGitTests(unittest.TestCase):
         self.assertEqual(self.git("ls-remote", "--refs", organization), f"{upstream}\trefs/heads/main")
         self.assertEqual(self.git("rev-parse", "main"), upstream)
 
+    def test_merge_sync_uses_the_authorized_develop_branch_instead_of_origin_main(self) -> None:
+        # 两个远端的 main 都停在旧基线，只有目标仓库的 develop 包含合并结果。
+        self.git("init", "--bare", "-b", "main", str(self.root / "service.git"))
+        self.git("remote", "add", "service", str(self.root / "service.git"))
+        self.git("push", "service", "main")
+        merged = self.incoming("merged.txt")
+        self.git("push", "service", f"{merged}:refs/heads/develop")
+        self.git("init", "--bare", "-b", "main", str(self.root / "personal.git"))
+        self.git("remote", "add", "origin", str(self.root / "personal.git"))
+        self.git("push", "origin", "main")
+        self.git("switch", "-c", "develop")
+        self.git("fetch", "--no-tags", "service", "refs/heads/develop")
+        tip = self.git("rev-parse", "FETCH_HEAD")
+        self.assertEqual(tip, merged)
+        self.git("merge", "--ff-only", "--no-overwrite-ignore", tip)
+        self.assertEqual(self.git("rev-parse", "develop"), merged)
+        for ref in ("main", "origin/main", "service/main"):
+            self.assertEqual(self.git("rev-parse", ref), self.base)
+
     def test_merge_target_authorization_matrix(self) -> None:
         # 技能以文档表格定义授权，使用真实提交图选择对应行，不执行文档中的任意文本。
         text = SYNC.read_text(encoding="utf-8")
