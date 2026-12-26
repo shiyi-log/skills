@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="console-key" content="__LOCAL_TOKEN__">
+<link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css">
+<title>技能库 · Codex Skills</title>
+</head>
+<body>
+<aside id="sidebar">
+  <div class="brand"><img src="/logo.svg" width="36" height="36" alt="">Codex Skills</div>
+  <nav id="navigation" aria-label="主导航"></nav>
+  <div class="side-bottom" id="environment"></div>
+</aside>
+<button class="veil" data-act="sidebar" aria-label="关闭侧栏"></button>
+<div class="workspace">
+  <header>
+    <button class="icon muted" data-act="sidebar" title="切换侧栏" aria-label="切换侧栏" id="collapse"></button>
+    <label class="search" id="search-box"><span id="magnify"></span><input type="search" id="search" placeholder="搜索技能名称、标识或描述" autocomplete="off" aria-label="搜索技能"><kbd>⌘ K</kbd></label>
+    <div id="actions"></div>
+  </header>
+  <main id="main" tabindex="-1"></main>
+</div>
+<div id="menu" hidden></div>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<noscript>请在浏览器中启用 JavaScript 来管理本地技能。</noscript>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
