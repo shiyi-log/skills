@@ -1,0 +1,4 @@
+interface:
+  display_name: "合并已有 PR"
+  short_description: "核对个人分支、组织 PR、独立审查与 CI，按已审查的提交合并"
+  default_prompt: "请使用 $pr-merge 核对我指定的已有 PR，确认审查、CI 和分支保护要求全部满足后再合并，回读实际合并提交。"

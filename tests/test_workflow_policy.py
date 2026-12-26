@@ -8,6 +8,7 @@ REPOSITORY = Path(__file__).resolve().parents[1]
 SYNC = REPOSITORY / "skills/remote-branch-sync/SKILL.md"
 REPORT = SYNC.parent / "references/sync-report.md"
 PR_TO_RELEASE = REPOSITORY / "skills/pr-to-release/SKILL.md"
+PR_MERGE = REPOSITORY / "skills/pr-merge/SKILL.md"
 IMPLEMENT = REPOSITORY / "skills/implement-and-commit/SKILL.md"
 REVIEW = REPOSITORY / "skills/project-review/SKILL.md"
 LEDGER = REPOSITORY / "skills/project-ledger/SKILL.md"
@@ -200,6 +201,113 @@ class WorkflowPolicyTests(unittest.TestCase):
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
+
+    def test_feature_branch_is_default_and_personal_main_is_opt_in(self) -> None:
+        route = self.read(PR_TO_RELEASE).split("## 固定来源与组织 PR", 1)[1].split("\n## ", 1)[0]
+        default, exception = route.split("**指定来源**", 1)
+        self.assertIn("`shiyi-log/<repo>:<功能分支>` 为来源 H", default)
+        self.assertIn("`shiyi-work/<repo>:main` 为目标 B", default)
+        self.assertIn("仅当用户明确指定个人 main 交付且项目允许", exception)
+        self.assertNotIn("优先使用个人 main", route)
+        self.assertIn("新 PR 默认创建为草稿", route)
+        self.assertIn("git push --no-follow-tags <个人远端> <H>:refs/heads/<功能分支>", route)
+        self.assertIn("不联网查询 PR", self.read(IMPLEMENT))
+        self.assertIn("The default PR source is the `shiyi-log` personal feature branch", self.read(PR_MERGE))
+
+    def test_feature_push_requires_every_affected_pull_request(self) -> None:
+        section = self.read(PR_TO_RELEASE).split("### 推送前检查所有关联 PR", 1)[1].split("\n### ", 1)[0]
+        self.assertLess(section.index("按来源仓库和分支查全"), section.index("再按目标仓库和分支定位"))
+        self.assertIn("包含草稿", section)
+        self.assertIn("所有分页", section)
+        self.assertIn("新 H 与该目标的 B 单独审查", section)
+        self.assertIn("all open PRs sharing the source repository and branch", self.read(PR_MERGE))
+        table = section.split("| 同一来源分支的开放 PR | 本次推送 |", 1)[1].strip().split("\n\n", 1)[0]
+        rows = [tuple(cell.strip() for cell in row.strip("|").split("|")) for row in table.splitlines()[1:]]
+        self.assertCountEqual(rows, [
+            ("无关联 PR，或所有关联 PR 均已获准且满足前置要求", "继续核验"),
+            ("任一关联 PR 缺少授权或前置审查", "停止"),
+            ("无法查全关联 PR 或核实其要求", "停止"),
+        ])
+        self.assertIn("`feature/export` 同时指向 `main` 和 `release`", section)
+
+    def test_ready_pr_creation_is_between_the_two_reviews(self) -> None:
+        section = self.read(PR_TO_RELEASE).split("### 创建和更新 PR", 1)[1].split("\n## ", 1)[0]
+        steps = ["前置独立审查", "创建就绪 PR", "回读 head 和 base", "核验该 PR 上的机器人检查"]
+        positions = [section.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn("直接就绪时也须先满足下文的审查顺序", section)
+
+    def test_verified_target_is_used_throughout_merge_and_sync(self) -> None:
+        merge = self.read(PR_MERGE)
+        flow = merge.split("## Check and merge the target PR", 1)[1]
+        for step in ("Read the PR from R", "merging into R:T", "Verify that R:T contains that commit",
+                     "git fetch --no-tags <remote-for-R> refs/heads/<T>", "local target branch T"):
+            self.assertIn(step, flow)
+        self.assertNotIn("refs/heads/main", flow)
+        self.assertNotIn("`shiyi-work`", flow)
+        self.assertIn("`acme/service:develop`", flow)
+        self.assertIn("`refs/heads/develop`", flow)
+        self.assertIn("以下三方 main 核验仅适用于", self.read(PR_TO_RELEASE))
+
+    def test_draft_transition_precedes_ready_only_checks(self) -> None:
+        flow = self.read(PR_MERGE).split("### PR state and checks", 1)[1]
+        self.assertIn("A status-only request must leave the draft unchanged", flow)
+        self.assertIn("If authorization is missing, stop", flow)
+        steps = (
+            "user authorized making it ready",
+            "pre-readiness independent review and automation preflight",
+            "Recheck the head and base SHAs",
+            "mark the draft ready",
+            "verify its ready state and both SHAs",
+            "checks triggered by `ready_for_review`",
+            "Complete reviews and CI",
+            "confirm that it is open and ready",
+        )
+        positions = [flow.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_independent_review_precedes_the_same_head_app_check(self) -> None:
+        for skill, heading, reviewer, active, ready, rerun in (
+            (PR_TO_RELEASE, "独立审查顺序", "未参与实现", "向已有 PR 推送新候选之前",
+             "草稿转为就绪", "完成时间或服务日志"),
+            (PR_MERGE, "Reviews", "did not implement", "before pushing it",
+             "marking a draft ready", "completion timestamp or service logs"),
+        ):
+            with self.subTest(skill=skill.parent.name):
+                section = self.read(skill).split(f"## {heading}\n", 1)[1].split("\n## ", 1)[0]
+                steps = [line for line in section.splitlines() if line.startswith(("1. ", "2. "))]
+                self.assertEqual(len(steps), 2)
+                for phrase in (reviewer, active, ready):
+                    self.assertIn(phrase, steps[0])
+                for phrase in ("Shiyi PR Agent", "PR Agent - Review", "6141786", rerun):
+                    self.assertIn(phrase, steps[1])
+                self.assertIn("同一 H" if skill == PR_TO_RELEASE else "same head", steps[1])
+
+    def test_merge_only_verifies_the_candidate_without_expanding_scope(self) -> None:
+        merge = self.read(PR_MERGE)
+        self.assertIn("仅合并已有 PR 时交给 `pr-merge`", self.read(PR_TO_RELEASE))
+        self.assertIn("Do not infer merge authorization", merge)
+        self.assertIn("does not authorize creating a replacement PR or pushing code", merge)
+        self.assertIn("Successful checks on the personal repository alone do not satisfy", merge)
+        self.assertIn("If the head or base changed", merge)
+        self.assertIn("bind the operation to the verified head SHA", merge)
+        self.assertIn("actual merged SHA for squash and rebase merges", merge)
+        self.assertIn("verify the release before synchronizing", merge)
+
+    def test_merge_only_keeps_runner_preflight_and_sync_guards(self) -> None:
+        merge = self.read(PR_MERGE)
+        checks, sync = merge.split("## Synchronize the local target branch", 1)
+        self.assertIn("Before triggering a check", checks)
+        self.assertIn("self-hosted runner checks", checks)
+        self.assertIn("inspect read-only", checks)
+        self.assertIn("A pinned SHA must equal O exactly", sync)
+        self.assertIn("stop if either moved", sync)
+        self.assertIn("never grants permission to update personal main", sync)
+        for path in (IMPLEMENT, PR_MERGE):
+            with self.subTest(skill=path.parent.name):
+                text = self.read(path)
+                self.assertIn("--no-follow-tags", text)
+                self.assertIn("git merge --ff-only --no-overwrite-ignore", text)
 
     def test_shared_runner_requires_trust_before_trigger(self) -> None:
         text = self.read(PR_TO_RELEASE)
