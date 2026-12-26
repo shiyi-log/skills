@@ -247,6 +247,24 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertNotIn("`shiyi-work`", flow)
         self.assertIn("`acme/service:develop`", flow)
         self.assertIn("`refs/heads/develop`", flow)
+        self.assertIn("以下三方 main 核验仅适用于", self.read(PR_TO_RELEASE))
+
+    def test_draft_transition_precedes_ready_only_checks(self) -> None:
+        flow = self.read(PR_MERGE).split("### PR state and checks", 1)[1]
+        self.assertIn("A status-only request must leave the draft unchanged", flow)
+        self.assertIn("If authorization is missing, stop", flow)
+        steps = (
+            "user authorized making it ready",
+            "pre-readiness independent review and automation preflight",
+            "Recheck the head and base SHAs",
+            "mark the draft ready",
+            "verify its ready state and both SHAs",
+            "checks triggered by `ready_for_review`",
+            "Complete reviews and CI",
+            "confirm that it is open and ready",
+        )
+        positions = [flow.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
 
     def test_independent_review_precedes_the_same_head_app_check(self) -> None:
         for skill, heading, reviewer, active, ready, rerun in (

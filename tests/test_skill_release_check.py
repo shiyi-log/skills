@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 REPOSITORY = Path(__file__).resolve().parents[1]
 CHECKER = REPOSITORY / "skills/skill-release-check/scripts/check_skills.py"
 ENTRY = """---
@@ -77,6 +79,32 @@ class ReleaseCheckTests(unittest.TestCase):
         standalone = self.base / "standalone/pr-merge"
         shutil.copytree(merge, standalone)
         self.check(str(standalone), "--require-ui")
+
+    def test_merge_description_preserves_pr_number_and_authorization(self) -> None:
+        entry = (REPOSITORY / "skills/pr-merge/SKILL.md").read_text(encoding="utf-8")
+        description = yaml.safe_load(entry.split("---", 2)[1])["description"]
+        self.assertIn("把 PR #123 合并", description)
+        self.assertTrue(description.endswith("Review-only or status-only requests do not authorize merging."))
+
+    def test_standalone_merge_preflight_covers_automation_and_runner_trust(self) -> None:
+        installed = self.base / "standalone/pr-merge"
+        shutil.copytree(REPOSITORY / "skills/pr-merge", installed)
+        self.assertEqual(list(installed.parent.iterdir()), [installed])
+        text = (installed / "SKILL.md").read_text(encoding="utf-8")
+        preflight = text.split("### Preflight for every merge", 1)[1].split("When available", 1)[0]
+        for condition in (
+            "both repositories' workflows and external automation",
+            "Stop before causing any side effect outside the authorized scope",
+            "candidate origin and trust",
+            "effective token permissions",
+            "secret access",
+            "isolation of mounts and network",
+            "required approvals",
+            "Never run untrusted code on a privileged runner",
+            "inspect read-only and report the blocker",
+        ):
+            with self.subTest(condition=condition):
+                self.assertIn(condition, preflight)
 
     def test_optional_interface_and_metadata(self) -> None:
         self.check("skills/example")
