@@ -1,5 +1,6 @@
 """用独立技能目录验证发布检查脚本的命令行行为。"""
 
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,30 @@ class ReleaseCheckTests(unittest.TestCase):
 
     def test_current_collection(self) -> None:
         self.check(str(REPOSITORY / "skills"), "--index", str(REPOSITORY / "README.md"), "--require-ui")
+
+    def test_delivery_bundle_and_standalone_merge_install(self) -> None:
+        # 按 README 的安装参数复制目录，避免测试依赖开发机已安装的同名技能。
+        readme = (REPOSITORY / "README.md").read_text(encoding="utf-8")
+        paths = next(
+            line.split()[1:] for line in readme.splitlines()
+            if line.strip().startswith("--path ") and "skills/pr-merge" in line.split()
+        )
+        self.assertCountEqual(paths, [
+            "skills/implement-and-commit", "skills/pr-to-release",
+            "skills/pr-merge", "skills/remote-branch-sync",
+        ])
+        install = self.base / "installed"
+        for path in paths:
+            shutil.copytree(REPOSITORY / path, install / Path(path).name)
+        self.check(str(install), "--require-ui")
+        release = install / "pr-to-release"
+        merge = install / "pr-merge"
+        self.assertIn("`../pr-merge/SKILL.md`", (release / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertTrue((release / "../pr-merge/SKILL.md").samefile(merge / "SKILL.md"))
+        self.assertTrue((install / "remote-branch-sync/references/sync-report.md").is_file())
+        standalone = self.base / "standalone/pr-merge"
+        shutil.copytree(merge, standalone)
+        self.check(str(standalone), "--require-ui")
 
     def test_optional_interface_and_metadata(self) -> None:
         self.check("skills/example")

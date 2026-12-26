@@ -1,30 +1,46 @@
 # 中文开发技能集
 
-`v0.3.1` 收录了 27 个可独立安装的中文 Codex 技能，覆盖项目建设、代码审查、业务核对、版本发布和日常运维。每个目录都有一份 `SKILL.md`，可以先读流程，再选择要安装的技能。
+`v0.4.0` 收录了 28 个可按目录安装的 Codex 技能，覆盖项目建设、代码审查、业务核对、版本发布和日常运维。新增的 `pr-merge` 保留英文流程正文，提供中文界面和调用示例。每个目录都有一份 `SKILL.md`，可以先读流程，再选择要安装的技能。
 
 ## 安装
 
-从 [Releases](https://github.com/shiyi-log/skills/releases) 下载并解压 `skills-v0.3.1.zip`，从解压后的 `skills-v0.3.1/skills/` 目录中选择需要的技能，将各自的完整目录复制到 `$CODEX_HOME/skills/`（默认 `~/.codex/skills/`）。如有同名目录，先比较内容并保留本地修改。
+从 [Releases](https://github.com/shiyi-log/skills/releases) 下载并解压 `skills-v0.4.0.zip`，从解压后的 `skills-v0.4.0/skills/` 目录中选择需要的技能，将各自的完整目录复制到 `$CODEX_HOME/skills/`（默认 `~/.codex/skills/`）。如有同名目录，先比较内容并保留本地修改。
 
 如果使用 Codex 自带的技能安装器，可以在 macOS 或 Linux 终端执行下面的命令。把 `--path` 后的目录换成需要安装的技能，也可以一次列出多个目录。
 
 ```sh
 python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/install-skill-from-github.py" \
-  --repo shiyi-log/skills --ref v0.3.1 --path skills/project-review
+  --repo shiyi-log/skills --ref v0.4.0 --path skills/project-review
 ```
 
 在新的 Codex 会话中打开待审查的仓库，输入下面的请求。
 
 > 请使用 $project-review 对比当前分支与 main，重点检查订单重复提交是否会重复扣减库存。列出触发条件、代码位置和回归测试建议，先不要修改文件。
 
-## v0.3.1 的技能
+## 从开发到合并
+
+完整协作流程会交叉读取以下四个技能。首次安装时可一起安装。升级时先将已有同名目录备份到技能目录外，再安装需要更新的技能。
+
+```sh
+python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/install-skill-from-github.py" \
+  --repo shiyi-log/skills --ref v0.4.0 \
+  --path skills/implement-and-commit skills/pr-to-release skills/pr-merge skills/remote-branch-sync
+```
+
+在 `shiyi-log` 和 `shiyi-work` 协作的项目中，默认从组织 main 建个人功能分支，向组织 main 开草稿 PR。组织要求 Shiyi PR Agent 时，先由未参与实现的 Codex 代理审查候选，再核对组织 PR 上同一提交的机器人检查和 CI。其他项目按各自的仓库角色和保护规则执行。
+
+- 仅合并已有 PR 时使用 `$pr-merge`，给出仓库和 PR 编号。只问能否合并时仅检查状态。
+- 从提交、推送到合并发布时使用 `$pr-to-release`。需要同步个人 main 时，另行明确同步范围和目标。
+- 缺少配套技能时保留可核实的结果，不能跳过必需审查或同步保护。
+
+## v0.4.0 的技能
 
 ### 开发与协作
 
 | 技能 | 适用任务 |
 | --- | --- |
 | [chinese-code-comments](skills/chinese-code-comments/SKILL.md) | 用中文写代码注释、提交信息和 PR 说明，保留工具指令和许可文本 |
-| [implement-and-commit](skills/implement-and-commit/SKILL.md) | 实现并验证需求，单独提交本次改动，保留其他工作 |
+| [implement-and-commit](skills/implement-and-commit/SKILL.md) | 核对开发基线，在功能分支验证并单独提交本次改动 |
 | [project-initialization](skills/project-initialization/SKILL.md) | 保留现有原型，补齐启动入口和文档，验证新用户能在干净目录里运行首个流程 |
 | [dependency-upgrade](skills/dependency-upgrade/SKILL.md) | 升级日期库，解释锁文件中的连带变化，验证旧数据和时区转换 |
 | [vue-vben-admin](skills/vue-vben-admin/SKILL.md) | 开发 Vben 后台的菜单、权限、表格和编辑弹窗，验证交互 |
@@ -58,7 +74,8 @@ python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/inst
 
 | 技能 | 适用任务 |
 | --- | --- |
-| [pr-to-release](skills/pr-to-release/SKILL.md) | 跟踪 PR 审查、合并、分支同步和版本发布，核对标签与附件 |
+| [pr-to-release](skills/pr-to-release/SKILL.md) | 从个人功能分支发起组织 PR，跟踪审查、CI、合并、发布和获准的回同步 |
+| [pr-merge](skills/pr-merge/SKILL.md) | 接续已有 PR，核对来源、目标、审查顺序和必需检查，绑定候选提交合并 |
 | [remote-branch-sync](skills/remote-branch-sync/SKILL.md) | 按授权核对本地与远端分支的提交关系，只做安全快进，附[同步报告模板](skills/remote-branch-sync/references/sync-report.md) |
 | [production-deployment](skills/production-deployment/SKILL.md) | 制定上线方案，核对备份、数据迁移、分批切换和回滚条件 |
 | [docker-management](skills/docker-management/SKILL.md) | 比对 Compose 配置和运行实例，排查容器重建后的挂载与数据问题 |

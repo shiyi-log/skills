@@ -8,6 +8,7 @@ REPOSITORY = Path(__file__).resolve().parents[1]
 SYNC = REPOSITORY / "skills/remote-branch-sync/SKILL.md"
 REPORT = SYNC.parent / "references/sync-report.md"
 PR_TO_RELEASE = REPOSITORY / "skills/pr-to-release/SKILL.md"
+PR_MERGE = REPOSITORY / "skills/pr-merge/SKILL.md"
 IMPLEMENT = REPOSITORY / "skills/implement-and-commit/SKILL.md"
 REVIEW = REPOSITORY / "skills/project-review/SKILL.md"
 LEDGER = REPOSITORY / "skills/project-ledger/SKILL.md"
@@ -200,6 +201,59 @@ class WorkflowPolicyTests(unittest.TestCase):
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
+
+    def test_feature_branch_is_default_and_personal_main_is_opt_in(self) -> None:
+        route = self.read(PR_TO_RELEASE).split("## 固定来源与组织 PR", 1)[1].split("## ", 1)[0]
+        default, exception = route.split("**指定来源**", 1)
+        self.assertIn("`shiyi-log/<repo>:<功能分支>` 为来源 H", default)
+        self.assertIn("`shiyi-work/<repo>:main` 为目标 B", default)
+        self.assertIn("仅当用户明确指定个人 main 交付且项目允许", exception)
+        self.assertNotIn("优先使用个人 main", route)
+        self.assertIn("新 PR 默认创建为草稿", route)
+        self.assertIn("git push --no-follow-tags <个人远端> <H>:refs/heads/<功能分支>", route)
+        self.assertIn("不联网查询 PR", self.read(IMPLEMENT))
+        self.assertIn("The default PR source is the `shiyi-log` personal feature branch", self.read(PR_MERGE))
+
+    def test_independent_review_precedes_the_same_head_app_check(self) -> None:
+        for skill, heading, reviewer, active, ready, rerun in (
+            (PR_TO_RELEASE, "独立审查顺序", "未参与实现", "向已有 PR 推送新候选之前", "草稿转为就绪", "完成时间或服务日志"),
+            (PR_MERGE, "Reviews", "did not implement", "before pushing it", "marking a draft ready", "completion timestamp or service logs"),
+        ):
+            with self.subTest(skill=skill.parent.name):
+                section = self.read(skill).split(f"## {heading}\n", 1)[1].split("\n## ", 1)[0]
+                steps = [line for line in section.splitlines() if line.startswith(("1. ", "2. "))]
+                self.assertEqual(len(steps), 2)
+                for phrase in (reviewer, active, ready):
+                    self.assertIn(phrase, steps[0])
+                for phrase in ("Shiyi PR Agent", "PR Agent - Review", "6141786", rerun):
+                    self.assertIn(phrase, steps[1])
+                self.assertIn("同一 H" if skill == PR_TO_RELEASE else "same head", steps[1])
+
+    def test_merge_only_verifies_the_candidate_without_expanding_scope(self) -> None:
+        merge = self.read(PR_MERGE)
+        self.assertIn("仅合并已有 PR 时交给 `pr-merge`", self.read(PR_TO_RELEASE))
+        self.assertIn("Do not infer merge authorization", merge)
+        self.assertIn("does not authorize creating a replacement PR or pushing code", merge)
+        self.assertIn("Successful checks on the personal repository alone do not satisfy", merge)
+        self.assertIn("If the head or base changed", merge)
+        self.assertIn("bind the operation to the verified head SHA", merge)
+        self.assertIn("actual merged SHA for squash and rebase merges", merge)
+        self.assertIn("verify the release before synchronizing", merge)
+
+    def test_merge_only_keeps_runner_preflight_and_sync_guards(self) -> None:
+        merge = self.read(PR_MERGE)
+        checks, sync = merge.split("## Synchronize the local target branch", 1)
+        self.assertIn("Before triggering a check", checks)
+        self.assertIn("self-hosted runner checks", checks)
+        self.assertIn("inspect read-only", checks)
+        self.assertIn("A pinned SHA must equal O exactly", sync)
+        self.assertIn("stop if either moved", sync)
+        self.assertIn("never grants permission to update personal main", sync)
+        for path in (IMPLEMENT, PR_MERGE):
+            with self.subTest(skill=path.parent.name):
+                text = self.read(path)
+                self.assertIn("--no-follow-tags", text)
+                self.assertIn("git merge --ff-only --no-overwrite-ignore", text)
 
     def test_shared_runner_requires_trust_before_trigger(self) -> None:
         text = self.read(PR_TO_RELEASE)
