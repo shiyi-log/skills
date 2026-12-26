@@ -101,15 +101,36 @@ class WorkflowPolicyTests(unittest.TestCase):
             "git merge-base --is-ancestor <X> <O>",
             "git merge-base --is-ancestor <O> <X>",
             "git worktree list --porcelain",
-            "git merge --ff-only <O>",
+            "git merge --ff-only --no-overwrite-ignore <O>",
             "明确授权更新个人 main",
-            "git push <个人远端> <O>:refs/heads/main",
+            "git push --no-follow-tags <个人远端> <O>:refs/heads/main",
             "不绕过分支保护",
             "保留各方独有提交",
             "一方受阻、另一方已更新时记为部分完成",
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
+
+    def test_sync_commands_exclude_unsafe_defaults(self) -> None:
+        text = self.read(SYNC)
+        self.assertNotIn("git merge --ff-only <O>", text)
+        self.assertNotIn("git push <个人远端> <O>:refs/heads/main", text)
+        self.assertIn("push.followTags", text)
+        self.assertIn("忽略文件", text)
+
+    def test_pinned_target_is_checked_before_either_write(self) -> None:
+        text = self.read(SYNC)
+        baseline, targets = text.split("### 分别判断两个目标", 1)
+        self.assertIn("指定完整 SHA", baseline)
+        self.assertIn("O 与指定 SHA 不一致时停止", baseline)
+        self.assertNotIn("同步目标仍是本次获取的 O", text)
+        self.assertIn("每次写入前", targets)
+        self.assertIn("不得改用新的 O", targets)
+        for path in (IMPLEMENT, PR_TO_RELEASE, REPORT):
+            with self.subTest(path=path):
+                document = self.read(path)
+                self.assertIn("指定 SHA", document)
+                self.assertIn("跟随组织最新 main", document)
 
     def test_only_a_strict_ancestor_can_fast_forward(self) -> None:
         text = self.read(SYNC)
