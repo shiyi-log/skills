@@ -1,10 +1,10 @@
 # 中文开发技能集
 
-`v0.5.0` 收录了 28 个可按目录安装的 Codex 技能，覆盖项目建设、代码审查、业务核对、版本发布和日常运维。本版新增本地技能管理控制台，支持检索、启停、编辑、版本对比、备份和恢复。每个目录都有一份 `SKILL.md`，可以先读流程，再选择要安装的技能。
+`v0.5.1` 收录了 28 个可按目录安装的 Codex 技能，覆盖项目建设、代码审查、业务核对、版本发布和日常运维。随包提供的本地技能管理控制台支持检索、启停、编辑、版本对比、备份和恢复。每个目录都有一份 `SKILL.md`，可以先读流程，再选择要安装的技能。
 
 ## 本地技能管理控制台
 
-从 [v0.5.0 正式版](https://github.com/shiyi-log/skills/releases/tag/v0.5.0) 下载 `skills-v0.5.0.zip` 和 `SHA256SUMS`。在下载目录执行 `shasum -a 256 -c SHA256SUMS`（Linux 可使用 `sha256sum -c SHA256SUMS`），校验通过后完整解压。请保留 `RELEASE.json`、`skills/` 和 `console/` 的相对位置。
+从 [v0.5.1 正式版](https://github.com/shiyi-log/skills/releases/tag/v0.5.1) 下载 `skills-v0.5.1.zip` 和 `SHA256SUMS`。在下载目录执行 `shasum -a 256 -c SHA256SUMS`（Linux 可使用 `sha256sum -c SHA256SUMS`），校验通过后完整解压。请保留 `RELEASE.json`、`skills/` 和 `console/` 的相对位置。
 
 - **macOS**　安装 Python 3.12 或 uv 后，双击根目录的 [启动技能控制台.command](启动技能控制台.command)。首次安装依赖可能需要联网。
 - **手动启动**　参见[控制台说明](console/README.md)。默认地址为 [127.0.0.1:8428](http://127.0.0.1:8428/)，只允许本机访问。
@@ -12,13 +12,13 @@
 
 ## 安装技能
 
-从 [Releases](https://github.com/shiyi-log/skills/releases) 下载并解压 `skills-v0.5.0.zip`，从解压后的 `skills-v0.5.0/skills/` 目录中选择需要的技能，将各自的完整目录复制到 `$CODEX_HOME/skills/`（默认 `~/.codex/skills/`）。如有同名目录，先比较内容并保留本地修改。
+从 [Releases](https://github.com/shiyi-log/skills/releases) 下载并解压 `skills-v0.5.1.zip`，从解压后的 `skills-v0.5.1/skills/` 目录中选择需要的技能，将各自的完整目录复制到 `$CODEX_HOME/skills/`（默认 `~/.codex/skills/`）。如有同名目录，先比较内容并保留本地修改。
 
 如果使用 Codex 自带的技能安装器，可以在 macOS 或 Linux 终端执行下面的命令。把 `--path` 后的目录换成需要安装的技能，也可以一次列出多个目录。
 
 ```sh
 python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/install-skill-from-github.py" \
-  --repo shiyi-log/skills --ref v0.5.0 --path skills/project-review
+  --repo shiyi-log/skills --ref v0.5.1 --path skills/project-review
 ```
 
 在新的 Codex 会话中打开待审查的仓库，输入下面的请求。
@@ -31,7 +31,7 @@ python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/inst
 
 ```sh
 python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/install-skill-from-github.py" \
-  --repo shiyi-log/skills --ref v0.5.0 \
+  --repo shiyi-log/skills --ref v0.5.1 \
   --path skills/implement-and-commit skills/pr-to-release skills/pr-merge skills/remote-branch-sync
 ```
 
@@ -41,7 +41,7 @@ python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/inst
 - 从提交、推送到合并发布时使用 `$pr-to-release`。需要同步个人 main 时，另行明确同步范围和目标。
 - 缺少配套技能时保留可核实的结果，不能跳过必需审查或同步保护。
 
-## v0.5.0 的技能
+## v0.5.1 的技能
 
 ### 开发与协作
 
@@ -107,10 +107,12 @@ python3 skills/data-reconciliation/scripts/reconcile.py left.csv right.csv
 
 ## 发布前检查
 
+面向 `main` 的 Pull Request 和合并队列会触发 `Project PR CI`。工作流检查技能入口、界面和文档索引，串行运行技能集与控制台两套测试，再从待测提交试打包并校验 ZIP。任一测试集为空或全部跳过时，检查失败。试打包不会发布附件。
+
 在源码仓库根目录使用 Python 3.12 或更新版本的独立环境，并确保已安装 Git 2.28 或更新版本。
 
 ```sh
-python3 -m pip install -r skills/skill-release-check/scripts/requirements.txt
+python3 -m pip install -r skills/skill-release-check/scripts/requirements.txt -r console/requirements.txt
 python3 skills/skill-release-check/scripts/check_skills.py skills --index README.md --require-ui
 python3 -m unittest discover -s tests
 python3 -m unittest discover -s console/tests

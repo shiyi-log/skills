@@ -1,0 +1,65 @@
+name: Project PR CI
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+  merge_group:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: project-pr-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Project PR CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: 检出待验证的合并结果
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 配置 Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: 核对提交并安装技能检查器依赖
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python -I -m pip install --only-binary=:all: -r skills/skill-release-check/scripts/requirements.txt -r console/requirements.txt
+          python -I -m pip check
+      - name: 检查技能入口、界面字段、文档链接与索引
+        run: python -I skills/skill-release-check/scripts/check_skills.py skills --index README.md --require-ui
+      - name: 串行运行技能集和控制台回归测试
+        env:
+          GIT_ALLOW_PROTOCOL: file
+          GIT_TERMINAL_PROMPT: "0"
+          CODEX_HOME: ${{ runner.temp }}/skills-test-home
+        run: |
+          mkdir -p "$CODEX_HOME"
+          python -I - <<'PY'
+          from pathlib import Path
+          import sys
+          import unittest
+
+          # 控制台测试从仓库根目录导入本地包，不依赖用户已安装的技能。
+          sys.path.insert(0, str(Path.cwd()))
+          for folder in ("tests", "console/tests"):
+              suite = unittest.TestLoader().discover(folder)
+              result = unittest.TextTestRunner(verbosity=2).run(suite)
+              if result.testsRun <= len(result.skipped):
+                  raise SystemExit(f"{folder} 没有实际执行的测试")
+              if not result.wasSuccessful():
+                  raise SystemExit(1)
+          PY
+      - name: 从待测提交试打包并校验 ZIP
+        run: |
+          output=$(mktemp -d "$RUNNER_TEMP/skills-package.XXXXXXXX")
+          python -I tools/package_release.py "$GITHUB_SHA" "$output"
+          cd "$output"
+          sha256sum -c SHA256SUMS
