@@ -1,0 +1,231 @@
+"""验证共享工作流规则的静态契约，不访问或写入任何远端。"""
+
+import unittest
+from pathlib import Path
+
+
+REPOSITORY = Path(__file__).resolve().parents[1]
+SYNC = REPOSITORY / "skills/remote-branch-sync/SKILL.md"
+REPORT = SYNC.parent / "references/sync-report.md"
+PR_TO_RELEASE = REPOSITORY / "skills/pr-to-release/SKILL.md"
+IMPLEMENT = REPOSITORY / "skills/implement-and-commit/SKILL.md"
+REVIEW = REPOSITORY / "skills/project-review/SKILL.md"
+LEDGER = REPOSITORY / "skills/project-ledger/SKILL.md"
+
+
+class WorkflowPolicyTests(unittest.TestCase):
+    def read(self, path: Path) -> str:
+        return path.read_text(encoding="utf-8")
+
+    def test_shared_policy_declares_target_and_direction(self) -> None:
+        text = self.read(SYNC)
+        for phrase in (
+            "项目路径和实际工作树",
+            "目标仓库及已核实的远端 URL",
+            "来源分支、目标分支",
+            "同步方向",
+            "项目特有的仓库角色",
+        ):
+            self.assertIn(phrase, text)
+
+    def test_shared_policy_has_stop_conditions(self) -> None:
+        text = self.read(SYNC)
+        for phrase in (
+            "工作区有未提交、未暂存或未跟踪内容",
+            "目标不明、同步方向不明",
+            "凭据、访问参数、私有配置",
+            "分叉、脏工作树",
+            "权限不足",
+            "停止",
+        ):
+            self.assertIn(phrase, text)
+
+    def test_shared_policy_restricts_writes(self) -> None:
+        text = self.read(SYNC)
+        for phrase in (
+            "只允许以下条件同时满足",
+            "快进关系可以由提交图证明",
+            "不强推",
+            "不改保护规则",
+            "不要覆盖未提交内容",
+            "禁止使用强制重置",
+            "不要创建凭据",
+        ):
+            self.assertIn(phrase, text)
+
+    def test_shared_policy_has_state_and_failure_report(self) -> None:
+        text = self.read(SYNC)
+        for phrase in (
+            "本地 SHA、远端 SHA",
+            "共同基点、ahead 和 behind",
+            "已执行的只读检查",
+            "停止原因和保留的现场",
+            "需要用户或项目维护者确认的下一步",
+        ):
+            self.assertIn(phrase, text)
+
+    def test_existing_workflows_reference_shared_policy(self) -> None:
+        self.assertIn("remote-branch-sync", self.read(PR_TO_RELEASE))
+        self.assertIn("remote-branch-sync", self.read(IMPLEMENT))
+        self.assertIn("remote-branch-sync", self.read(REVIEW))
+        self.assertIn("remote-branch-sync", self.read(LEDGER))
+
+    def test_shared_policy_has_no_background_sync_claim(self) -> None:
+        text = self.read(SYNC)
+        self.assertIn("不是定时任务、后台 watcher 或持续同步服务", text)
+        self.assertNotIn("自动执行 fetch", text)
+        self.assertNotIn("自动执行 push", text)
+
+    def test_local_commit_and_merge_do_not_authorize_personal_main_push(self) -> None:
+        implementation = self.read(IMPLEMENT)
+        self.assertIn("只做本地提交时不 fetch、不推送", implementation)
+        release = self.read(PR_TO_RELEASE)
+        self.assertIn("合并或发布不自动授权同步", release)
+        self.assertIn("实际合并 SHA", release)
+        for path, workflow in ((IMPLEMENT, implementation), (PR_TO_RELEASE, release)):
+            with self.subTest(skill=path.parent.name):
+                self.assertIn("完整对齐", workflow)
+                self.assertIn("shiyi-work", workflow)
+                self.assertIn("shiyi-log", workflow)
+                self.assertIn("个人 main 写入授权", workflow)
+
+    def test_three_way_sync_verifies_the_source_and_both_targets(self) -> None:
+        text = self.read(SYNC)
+        for phrase in (
+            "fetch 和 push URL",
+            "分别从组织和个人远端",
+            "git fetch --no-tags <远端> refs/heads/main",
+            "实际合并 SHA",
+            "git merge-base --is-ancestor <M> <O>",
+            "分别取 L 和 P",
+            "git merge-base --is-ancestor <X> <O>",
+            "git merge-base --is-ancestor <O> <X>",
+            "git worktree list --porcelain",
+            "git merge --ff-only <O>",
+            "明确授权更新个人 main",
+            "git push <个人远端> <O>:refs/heads/main",
+            "不绕过分支保护",
+            "保留各方独有提交",
+            "一方受阻、另一方已更新时记为部分完成",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_only_a_strict_ancestor_can_fast_forward(self) -> None:
+        text = self.read(SYNC)
+        header = "| X 是 O 的祖先 | O 是 X 的祖先 | 目标状态 | 允许动作 |"
+        self.assertIn(header, text)
+        table = text.split(header, 1)[1].strip().split("\n\n", 1)[0]
+        rows = [
+            tuple(value.strip() for value in line.strip("|").split("|"))
+            for line in table.splitlines()[1:]
+        ]
+        self.assertCountEqual(
+            rows,
+            [
+                ("是", "是", "相同", "无需更新"),
+                ("是", "否", "落后", "仅快进"),
+                ("否", "是", "领先", "停止"),
+                ("否", "否", "分叉", "停止"),
+            ],
+        )
+
+    def test_report_separates_merge_inclusion_from_tip_equality(self) -> None:
+        text = self.read(SYNC)
+        self.assertIn("references/sync-report.md", text)
+        self.assertIn("git ls-remote <远端> refs/heads/main", text)
+        self.assertIn("git rev-parse --verify refs/heads/main", text)
+        self.assertIn("git merge-base --is-ancestor <M> <X>", text)
+        report = self.read(REPORT)
+        for target in ("shiyi-work 组织 main", "本地 main", "shiyi-log 个人 main"):
+            with self.subTest(target=target):
+                self.assertIn(f"| {target} |", report)
+        self.assertIn("实际 SHA", report)
+        self.assertIn("是否包含实际合并 SHA", report)
+        self.assertIn("是否与组织 main 同 SHA", report)
+        for document in (text, report):
+            self.assertIn("O = L = P", document)
+            self.assertIn("待核实", document)
+
+    def test_full_delivery_verifies_release_before_sync(self) -> None:
+        text = self.read(PR_TO_RELEASE)
+        stages = [
+            "确认基线",
+            "固定来源与组织 PR",
+            "核验组织侧 CI",
+            "按审批和保护规则合并",
+            "发布与回读",
+            "按授权回同步",
+        ]
+        headings = [line[3:] for line in text.splitlines() if line.startswith("## ")]
+        self.assertEqual([title for title in headings if title in stages], stages)
+        self.assertIn("不补做未授权的写入", text)
+        sync = text.split("## 按授权回同步", 1)[1]
+        self.assertIn("仅在发布核验通过后回同步", sync)
+        self.assertIn("重新 fetch 组织和个人 main", sync)
+        self.assertIn("组织最新提交 O 包含 M", sync)
+        self.assertIn("压缩或变基合并后个人 main 可能分叉", sync)
+
+    def test_organization_candidate_preserves_personal_main(self) -> None:
+        text = self.read(PR_TO_RELEASE)
+        for phrase in (
+            "`shiyi-log/<repo>:main` 为来源 H",
+            "`shiyi-work/<repo>:main` 为目标 B",
+            "合并前不做组织到个人的回同步",
+            "从 H 原样创建独立候选分支",
+            "完整 SHA 必须等于 H",
+            "回读 head 和 base 的仓库、分支及 SHA",
+            "不得擅自改变 PR 来源、覆盖已有分支或直推组织 main",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_shared_runner_requires_trust_before_trigger(self) -> None:
+        text = self.read(PR_TO_RELEASE)
+        baseline = text.split("## 固定来源与组织 PR", 1)[0]
+        self.assertIn("首次写入前检查两端工作流及外部自动化", baseline)
+        self.assertIn("副作用不明或超出授权时停在只读核查", baseline)
+        for phrase in (
+            "组织共享权限不代表个人 fork 有权使用",
+            "未受信任的代码不得进入有权限的自托管 Runner",
+            "容器镜像、依赖、凭据权限、挂载和网络隔离",
+            "复制到组织分支不会改变信任状态",
+            "run 与 job、实际 Runner 和组",
+            "实际检出 SHA 和树",
+            "当前 PR、H、B 及队列批次",
+            "不能替代必需的 PR 检查",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_failed_or_stale_checks_block_merge(self) -> None:
+        text = self.read(PR_TO_RELEASE)
+        for phrase in (
+            "仅对确认的瞬时故障在授权内有限重试",
+            "保留 PR 并停止合并",
+            "重跑适用检查并复核审批",
+            "绑定预期 head SHA",
+            "不绕过失败检查或分支保护",
+            "禁止重复合并",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_release_requires_known_rules_and_remote_evidence(self) -> None:
+        text = self.read(PR_TO_RELEASE)
+        self.assertNotIn("变更性质和兼容性选择版本", text)
+        self.assertIn("不猜版本或发布目标", text)
+        release = text.split("## 发布与回读", 1)[1].split("## ", 1)[0]
+        for phrase in (
+            "指向不同提交时停止并报告冲突",
+            "写入超时先查远端状态",
+            "标签剥离后的提交",
+            "比对校验值",
+            "发布失败或证据不足时停止完整流程",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, release)
+
+
+if __name__ == "__main__":
+    unittest.main()
