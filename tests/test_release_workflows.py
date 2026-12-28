@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import sys
 import tempfile
 import unittest
@@ -31,7 +32,9 @@ class WorkflowTests(unittest.TestCase):
         publish = next(s for s in jobs["publish"]["steps"] if "delivery.py publish" in s.get("run", ""))
         for step in (plan, build, publish):
             self.assertEqual(step["env"]["COMMIT"], "${{ inputs.commit }}")
-        self.assertEqual(jobs["mirror"]["with"]["commit"], "${{ inputs.commit }}")
+        self.assertEqual(jobs["mirror"]["with"], {
+            "commit": "${{ inputs.commit }}", "version": "${{ inputs.version }}",
+        })
         commands = build["run"].splitlines()
         self.assertEqual(commands[:3], [
             'test "$COMMIT" = "$GITHUB_SHA"',
@@ -81,10 +84,28 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("concurrency", jobs["publish"])
         self.assertNotEqual(sync["jobs"]["mirror"]["concurrency"]["group"], release["concurrency"]["group"])
         self.assertEqual(sync["jobs"]["mirror"]["concurrency"]["queue"], "max")
-        app = next(s["with"] for s in sync["jobs"]["mirror"]["steps"] if s.get("id") == "app")
-        self.assertEqual(f"{app['owner']}/{app['repositories']}", d.TARGET)
-        self.assertEqual({k for k in app if k.startswith("permission-")},
-                         {"permission-contents", "permission-workflows"})
+
+    def test_mirror_checks_both_manual_and_release_inputs_with_a_bounded_wait(self):
+        sync = workflow("sync-main")
+        manual = sync["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual(set(manual), {"version"})
+        self.assertEqual(manual["version"]["required"], "false")
+        called = sync["on"]["workflow_call"]["inputs"]
+        self.assertEqual(set(called), {"version", "commit"})
+        for item in called.values():
+            self.assertEqual(item["required"], "true")
+
+        job = sync["jobs"]["mirror"]
+        commands = [step for step in job["steps"] if "run" in step and step.get("if") != "failure()"]
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(shlex.split(commands[0]["run"]), ["python3", "-I", "-B", "tools/delivery.py", "sync"])
+        env = commands[0]["env"]
+        self.assertEqual(env["GH_TOKEN"], "${{ github.token }}")
+        self.assertEqual(env["COMMIT"], "${{ inputs.commit }}")
+        self.assertEqual(env["VERSION"], "${{ inputs.version }}")
+        self.assertEqual(int(env["MIRROR_WAIT_SECONDS"]), 1200)
+        self.assertEqual(int(job["timeout-minutes"]), 25)
+        self.assertGreater(int(job["timeout-minutes"]) * 60, int(env["MIRROR_WAIT_SECONDS"]))
 
     def test_wrong_owner_id_or_branch_fails_before_access(self):
         env = dict(GITHUB_REPOSITORY=d.SOURCE, GITHUB_REPOSITORY_ID=str(d.IDS[d.SOURCE]), GITHUB_REF=d.MAIN)

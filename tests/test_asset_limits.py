@@ -107,7 +107,7 @@ class DownloadTests(unittest.TestCase):
         self.sleep = self.enterContext(patch.object(delivery, "sleep"))
         self.repo = delivery.Repository.__new__(delivery.Repository)
         self.repo.name = "local/fixture"
-        self.repo.read_token = "test-token"
+        self.repo.token = "test-token"
         self.asset = dict(name=ZIP, id=1, size=4)
 
     def script(self, body):
@@ -141,7 +141,7 @@ printf x >> "$HOME/attempts"
         self.script('echo "$GH_TOKEN" >&2; exit 1')
         with self.assertRaisesRegex(ValueError, "多次下载失败") as caught:
             self.repo.download(self.asset)
-        self.assertNotIn(self.repo.read_token, str(caught.exception))
+        self.assertNotIn(self.repo.token, str(caught.exception))
         self.assertEqual(self.attempts.read_bytes(), b"xxx")
         self.assertEqual(self.sleep.call_args_list, [call(1), call(2)])
 

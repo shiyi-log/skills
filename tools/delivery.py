@@ -1,4 +1,4 @@
-"""可信 main 工作流的发布、补跑与镜像。只接受本项目固定的仓库对。"""
+"""可信 main 工作流的组织发布与镜像核验。只接受本项目固定的仓库对。"""
 
 import hashlib
 import io
@@ -36,14 +36,19 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def run(*args, token="", data=None):
+def command_env(token=""):
+    # 包括旧配置遗留的凭据，子进程只接收本次命令明确需要的令牌。
     env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "MIRROR_TOKEN")}
     if token:
         env["GH_TOKEN"] = token
+    return env
+
+
+def run(*args, token="", data=None):
     # gh 下载失败时可能把临时签名地址写入 stderr，避免它进入公开的 Actions 日志。
     stderr = subprocess.PIPE if args[0] == "gh" else None
     return subprocess.run(args, input=data, stdout=subprocess.PIPE, stderr=stderr, check=True,
-                          env=env, timeout=90).stdout
+                          env=command_env(token), timeout=90).stdout
 
 
 def git(*args):
@@ -66,7 +71,6 @@ class Repository:
         self.name = name
         self.url = f"https://github.com/{name}.git"
         self.token = token
-        self.read_token = token or os.environ["GH_TOKEN"]
         info = self.api("")
         require(info["full_name"] == name and info["id"] == IDS[name]
                 and info["visibility"] == "public" and not info["archived"]
@@ -77,7 +81,7 @@ class Repository:
     def api(self, path, method="GET", body=None):
         endpoint = "repos/" + self.name + path
         if method == "GET":
-            return json.loads(retry(lambda: run("gh", "api", endpoint, token=self.read_token)))
+            return json.loads(retry(lambda: run("gh", "api", endpoint, token=self.token)))
         self.writable()
         return json.loads(run("gh", "api", endpoint, "--method", method, "--input", "-",
                               token=self.token, data=json.dumps(body).encode()))
@@ -92,7 +96,7 @@ class Repository:
 
         def query():
             try:
-                raw = run("gh", "api", f"repos/{self.name}/releases/latest", "--include", token=self.read_token)
+                raw = run("gh", "api", f"repos/{self.name}/releases/latest", "--include", token=self.token)
             except subprocess.CalledProcessError as error:
                 code, _ = response(error.stdout)
                 if code == 404:
@@ -119,7 +123,7 @@ class Repository:
             raise ValueError(f"{self.name} 查询最新正式版多次失败，停止发布") from None
 
     def writable(self):
-        require(self.token, f"{self.name} 尚未配置专用镜像 App，请检查写入授权或由组织镜像服务补跑")
+        require(self.name == SOURCE and self.token, "只允许向组织仓库发布，个人镜像只读")
 
     def ref(self, name):
         data = retry(lambda: git("ls-remote", "--refs", self.url, name))
@@ -135,13 +139,15 @@ class Repository:
 
     def push(self, oid, ref):
         self.writable()
-        # 不保存凭据，不跟随其他标签。普通推送拒绝非快进和已有标签冲突。
+        require(ref.startswith("refs/tags/") and VERSION.fullmatch(ref.removeprefix("refs/tags/"))
+                and SHA.fullmatch(oid), "只允许创建组织发布标签")
+        # 不保存凭据，不跟随其他标签。普通推送拒绝已有标签冲突。
         run("git", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
             "push", "--no-follow-tags", self.url, f"{oid}:{ref}", token=self.token)
 
     def release(self, version):
         pages = json.loads(retry(lambda: run("gh", "api", f"repos/{self.name}/releases?per_page=100",
-                                             "--paginate", "--slurp", token=self.read_token)))
+                                             "--paginate", "--slurp", token=self.token)))
         matches = [row for page in pages for row in page if row["tag_name"] == version]
         require(len(matches) <= 1, f"{self.name} 存在同名发布或草稿")
         return matches[0] if matches else None
@@ -154,8 +160,7 @@ class Repository:
         require(type(asset.get("id")) is int and asset["id"] > 0, "附件编号无效")
         args = ["gh", "api", f"repos/{self.name}/releases/assets/{asset['id']}",
                 "-H", "Accept: application/octet-stream"]
-        env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "MIRROR_TOKEN")}
-        env["GH_TOKEN"] = self.read_token
+        env = command_env(self.token)
 
         def transfer():
             # gh 负责认证及重定向。只读取声明体积加一个探测字节，避免
@@ -196,39 +201,32 @@ class Repository:
 
 
 def ancestor(old, new):
-    result = subprocess.run(["git", "merge-base", "--is-ancestor", old, new], check=False)
+    result = subprocess.run(["git", "merge-base", "--is-ancestor", old, new], check=False, env=command_env())
     require(result.returncode in (0, 1), "无法确定提交关系")
     return result.returncode == 0
 
 
-def sync_main(source, target):
-    # 整次同步至多发起三次推送。上游正常推进时，下一轮重新取数并核对快进关系。
-    for attempt in range(3):
-        head = source.fetch(MAIN)
+def sync_main(source, target, check_release=None):
+    # 同一次核验共用等待上限。仅等待集中服务补齐缺失项，分叉或内容冲突立即停止。
+    wait = os.environ.get("MIRROR_WAIT_SECONDS", "0")
+    require(re.fullmatch(r"[0-9]{1,4}", wait) and int(wait) <= 1200, "镜像等待须为 0 至 1200 秒")
+    deadline = monotonic() + int(wait)
+    while True:
         old = target.fetch(MAIN)
-        if old != head:
-            require(ancestor(old, head), "个人 main 领先或分叉，保留独有提交，停止同步")
-            if source.ref(MAIN) != head:
-                continue
-            require(target.ref(MAIN) == old, "个人 main 在预检后发生变化")
-            try:
-                target.push(head, MAIN)
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                # 服务端可能已经完成快进。先回读两端，避免因响应丢失而重复写入。
-                observed = target.ref(MAIN)
-                current = source.ref(MAIN)
-                require(observed in (old, head), "个人 main 在推送期间发生变化，停止重试")
-                if observed == old:
-                    require(current == head, "推送结果未确认且组织 main 已更新，请在最新基线上补跑")
-                    if attempt == 2:
-                        raise
-                    sleep(2 ** attempt)
-                    continue
-        require(target.ref(MAIN) == head, "个人 main 回读与预期不符")
-        if source.ref(MAIN) == head:
+        head = source.fetch(MAIN)
+        require(old == head or ancestor(old, head), "个人 main 领先或分叉，停止核验")
+        pending = check_release(head, old == head) if check_release else None
+        if (target.ref(MAIN), source.ref(MAIN)) != (old, head):
+            pending = "核验期间 main 已更新"
+        elif old != head:
+            pending = pending or "个人 main 尚未追上组织 main"
+        if not pending:
             print(f"main 已对齐 {head}")
             return head
-    raise ValueError("main 持续变化，需从最新基线补跑")
+        remaining = deadline - monotonic()
+        require(remaining > 0, f"镜像核验超时，{pending}，请检查组织镜像服务后重新核验")
+        print(f"{pending}，等待组织镜像服务。", flush=True)
+        sleep(min(30, remaining))
 
 
 def tag_ref(version):
@@ -418,26 +416,55 @@ def publish(repo, spec, files, commit, oid, latest, author):
         confirm_latest(repo, version)
 
 
-def sync_release(source, target, version, expected, author):
+def release_snapshot(row):
+    # 下载次数会随核验变化，只记录发布身份、状态及附件清单。
+    assets = sorted((a["name"], a["id"], a["state"], a["size"], a["digest"]) for a in row["assets"])
+    return row["id"], row["draft"], row["published_at"], metadata(row), assets
+
+
+def sync_release(source, target, version, expected):
     ref = tag_ref(version)
-    head = sync_main(source, target)
     oid = source.fetch(ref)
     commit = tag_commit(oid)
-    require((not expected or commit == expected) and ancestor(commit, head), "标签与发布提交或 main 历史不符")
+    # 手动核验历史版本时从组织原始标签锁定提交。发布流程还必须匹配本次输入的 SHA。
+    require(not expected or expected == commit, "标签与发布提交不符")
     row = source.release(version)
     require(row and row["published_at"] and not row["draft"], "组织版本尚未发布")
     files = read_assets(source, row)
     verify_files(version, commit, files)
-    require(source.ref(ref) == oid, "组织标签发生变化")
-    # 附件下载可能耗时。写标签前从目标重新获取 main，确保标签对应提交仍在其历史上。
-    require(ancestor(commit, target.fetch(MAIN)), "个人 main 尚未包含发布提交，停止同步标签")
-    ensure_tag(target, ref, oid)
-    latest = not row["prerelease"] and source.latest_version() == version
-    publish(target, metadata(row), files, commit, oid, latest, author)
-    final = source.release(version)
-    require(final and not final["draft"] and metadata(final) == metadata(row) and read_assets(source, final) == files
-            and source.ref(ref) == target.ref(ref) == oid, "组织版本在镜像过程中发生变化")
-    sync_main(source, target)
+    verified = None
+
+    def check_release(head, aligned):
+        nonlocal verified
+        require(ancestor(commit, head), "发布提交不在组织 main 历史中")
+        require(source.ref(ref) == oid, "组织标签发生变化")
+        mirrored = target.ref(ref)
+        require(mirrored in (None, oid), "个人同名标签对象冲突")
+        release = target.release(version)
+        if release and not release["draft"]:
+            require(release["published_at"] and metadata(release) == metadata(row),
+                    "个人发布标题、说明或预发布状态冲突")
+            # 等待 main 或标签时，不为同一份清单反复下载附件。两者就绪后再核验一次。
+            current = release_snapshot(release)
+            if current != verified or (aligned and mirrored):
+                require(read_assets(target, release) == files, "个人已发布附件与组织原件不一致")
+                verified = current
+        if not mirrored:
+            return f"个人标签 {version} 尚未同步"
+        if not release or release["draft"]:
+            return f"个人版本 {version} 尚未发布"
+        if not aligned:
+            return
+        # 附件下载可能耗时。完成前再次核对组织原件及双方未经剥离的标签对象。
+        final = source.release(version)
+        require(final and release_snapshot(final) == release_snapshot(row)
+                and read_assets(source, final) == files, "组织版本在核验期间发生变化")
+        final = target.release(version)
+        require(final and release_snapshot(final) == verified, "个人版本在核验期间发生变化")
+        require(source.ref(ref) == target.ref(ref) == oid, "标签在核验期间发生变化")
+
+    sync_main(source, target, check_release)
+    print(f"{version} 原始标签 {oid}、发布提交 {commit}、说明及附件均已对齐")
 
 
 def context():
@@ -478,9 +505,10 @@ def main():
     version = os.environ.get("VERSION", "")
     commit = os.environ.get("COMMIT", "")
     if action == "sync":
-        target = Repository(TARGET, os.environ.get("MIRROR_TOKEN", ""))
+        # 被调用任务自带只读令牌。两端 API 复用它确认仓库公开后，Git 才匿名读取引用。
+        target = Repository(TARGET, source.token)
         if version:
-            sync_release(source, target, version, commit, os.environ.get("MIRROR_AUTHOR", ""))
+            sync_release(source, target, version, commit)
         else:
             sync_main(source, target)
         return
@@ -493,7 +521,7 @@ def main():
     require(spec["name"].strip() and spec["body"].strip(), "发布标题和说明不能为空")
     row = source.release(version)
     if action == "plan":
-        # 已发布时只验证并同步。中断的正式构建应从原运行重跑失败任务，禁止重新生成附件。
+        # 已发布时只核验原件和镜像。中断的正式构建应从原运行重跑失败任务，禁止重新生成附件。
         if row:
             require(existing and not row["draft"] and metadata(row) == spec,
                     "存在草稿或版本冲突，请在原运行中重跑失败任务")

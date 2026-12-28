@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 留空只同步 main，填写版本则补齐该标签和已发布的附件
+        description: 留空只核验 main，填写版本则同时核验原始标签和已发布的附件
         type: string
         required: false
   workflow_call:
@@ -17,9 +17,6 @@ on:
       commit:
         type: string
         required: true
-    secrets:
-      SKILLS_MIRROR_PRIVATE_KEY:
-        required: false
 
 permissions:
   contents: read
@@ -30,7 +27,7 @@ jobs:
       github.repository == 'shiyi-work/skills' &&
       github.repository_id == '1503371727' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     concurrency:
       group: skills-mirror-main
       queue: max
@@ -39,26 +36,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      # 项目专用 App 仅安装到目标仓库。没有凭据时仍可核验公开数据，差异会使任务失败。
-      - name: 取得目标仓库的短期写入令牌
-        if: vars.SKILLS_MIRROR_CLIENT_ID != ''
-        id: app
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          owner: shiyi-log
-          repositories: skills
-          client-id: ${{ vars.SKILLS_MIRROR_CLIENT_ID }}
-          private-key: ${{ secrets.SKILLS_MIRROR_PRIVATE_KEY }}
-          permission-contents: write
-          permission-workflows: write
-      - name: 仅快进 main，按需复制原始标签和发布附件
+      - name: 等待组织镜像服务，独立核验两端状态
         env:
           GH_TOKEN: ${{ github.token }}
-          MIRROR_TOKEN: ${{ steps.app.outputs.token }}
-          MIRROR_AUTHOR: ${{ steps.app.outputs.app-slug }}[bot]
           VERSION: ${{ inputs.version }}
           COMMIT: ${{ inputs.commit }}
+          MIRROR_WAIT_SECONDS: "1200"
           GIT_TERMINAL_PROMPT: "0"
         run: python3 -I -B tools/delivery.py sync
       - if: failure()
-        run: echo "::error::镜像未完成。请检查权限、提交关系、标签与附件，解决冲突后单独补跑。"
+        run: echo "::error::镜像核验未通过。请检查组织镜像服务和两端差异，确认同步完成后重新核验。"

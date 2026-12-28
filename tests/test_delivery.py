@@ -53,7 +53,6 @@ class LocalRepository(delivery.Repository):
         self.url = url
         self.name = "local"
         self.token = "local-only"
-        self.read_token = self.token
         self.oid = "a" * 40
         self.row = None
         self.files = {}
@@ -291,7 +290,7 @@ class PublishTests(unittest.TestCase):
         gh = self.check_latest_with_gh([self.gh_error("404 Not Found"), published])
         self.publish()
         self.assertEqual(gh.call_args_list, [call("gh", "api", "repos/local/releases/latest",
-                                                  "--include", token=self.repo.read_token)] * 2)
+                                                  "--include", token=self.repo.token)] * 2)
         self.assertFalse(self.repo.row["draft"])
         self.assertEqual(self.repo.latest, VERSION)
         self.sleep.assert_not_called()
@@ -353,6 +352,49 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.repo.writes, ["POST", "SHA256SUMS"])
 
 
+class WorkflowSyncTests(unittest.TestCase):
+    def setUp(self):
+        # workflow_call 只传版本及锁定提交，GH_TOKEN 由被调用任务提供。
+        self.env = dict(GITHUB_REPOSITORY=delivery.SOURCE, GITHUB_REPOSITORY_ID=str(delivery.IDS[delivery.SOURCE]),
+                        GITHUB_REF=delivery.MAIN, GH_TOKEN="job-only", VERSION=VERSION, COMMIT="c" * 40)
+        self.enterContext(patch.dict(os.environ, self.env, clear=True))
+        self.enterContext(patch.object(sys, "argv", ["delivery", "sync"]))
+
+    @staticmethod
+    def info(name, visibility="public"):
+        row = dict(id=delivery.IDS[name], full_name=name, visibility=visibility, default_branch="main", archived=False)
+        if name == delivery.SOURCE:
+            row["parent"] = {"id": delivery.IDS[delivery.TARGET]}
+        return json.dumps(row).encode()
+
+    def test_version_workflow_call_needs_only_the_called_jobs_token(self):
+        responses = [self.info(delivery.SOURCE), self.info(delivery.TARGET)]
+        with patch.object(delivery, "run", side_effect=responses) as run, \
+                patch.object(delivery, "sync_release") as verify:
+            delivery.main()
+        verify.assert_called_once()
+        source, target, version, commit = verify.call_args.args
+        self.assertEqual((source.name, target.name), (delivery.SOURCE, delivery.TARGET))
+        self.assertEqual((version, commit), (VERSION, self.env["COMMIT"]))
+        self.assertEqual(run.call_args_list, [
+            call("gh", "api", f"repos/{name}", token="job-only") for name in (delivery.SOURCE, delivery.TARGET)
+        ])
+        with patch.object(delivery, "run", return_value=b"") as read:
+            for repo in (source, target):
+                repo.ref(delivery.MAIN)
+                read.assert_called_with("git", "ls-remote", "--refs", repo.url, delivery.MAIN)
+        self.assertNotIn("GH_TOKEN", delivery.command_env())
+
+    def test_readable_private_target_stops_before_any_git_read(self):
+        responses = [self.info(delivery.SOURCE), self.info(delivery.TARGET, "private")]
+        with patch.object(delivery, "run", side_effect=responses) as run, \
+                patch.object(delivery, "git", side_effect=AssertionError) as git, \
+                self.assertRaisesRegex(ValueError, "可见性"):
+            delivery.main()
+        self.assertEqual(run.call_args_list[-1], call("gh", "api", f"repos/{delivery.TARGET}", token="job-only"))
+        git.assert_not_called()
+
+
 class LocalSyncTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -363,9 +405,13 @@ class LocalSyncTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, env, clear=True))
         self.enterContext(redirect_stdout(io.StringIO()))
         self.enterContext(chdir(root))
-        self.enterContext(patch.object(delivery, "sleep"))
+        os.environ.pop("MIRROR_WAIT_SECONDS", None)
+        self.now = 0
+        self.enterContext(patch.object(delivery, "monotonic", lambda: self.now))
+        self.sleep = self.enterContext(patch.object(delivery, "sleep", side_effect=self.elapse))
         self.source = LocalRepository(str(root / "source.git"))
         self.target = LocalRepository(str(root / "target.git"))
+        self.source.name, self.target.name = delivery.SOURCE, delivery.TARGET
         # Git 限定 file 协议，同时禁止运行任何 gh 子命令。
         run = delivery.run
 
@@ -397,14 +443,50 @@ class LocalSyncTests(unittest.TestCase):
     def push(repo, oid, ref):
         delivery.git("push", "--quiet", "--no-follow-tags", repo.url, f"{oid}:{ref}")
 
-    def test_fast_forward_does_not_follow_tags_and_same_tag_is_idempotent(self):
-        self.assertEqual(delivery.sync_main(self.source, self.target), self.head)
+    def elapse(self, seconds):
+        self.now += seconds
+
+    def test_read_only_sync_uses_the_job_token_and_never_writes_the_target(self):
+        self.push(self.target, self.head, delivery.MAIN)
+        with patch.dict(os.environ, VERSION="", COMMIT=""), \
+                patch.object(sys, "argv", ["delivery", "sync"]), \
+                patch.object(delivery, "context", return_value=self.source), \
+                patch.object(delivery, "Repository", return_value=self.target) as repo:
+            delivery.main()
+            repo.assert_called_once_with(delivery.TARGET, self.source.token)
+        self.assertFalse(self.target.writes)
         self.assertIsNone(self.target.ref(TAG))
-        delivery.ensure_tag(self.target, TAG, self.oid)
-        with patch.object(self.target, "push", side_effect=AssertionError):
-            self.assertEqual(delivery.sync_main(self.source, self.target), self.head)
-            delivery.ensure_tag(self.target, TAG, self.oid)
-        self.assertEqual(self.target.ref(TAG), self.oid)
+        self.sleep.assert_not_called()
+        # 即使传入了非空令牌，个人镜像也不能调用任何写入口。
+        with patch.object(delivery, "run", side_effect=AssertionError):
+            with self.assertRaisesRegex(ValueError, "只读"):
+                self.target.push(self.oid, TAG)
+            with self.assertRaisesRegex(ValueError, "只读"):
+                delivery.Repository.api(self.target, "/releases", "POST", SPEC)
+            with self.assertRaisesRegex(ValueError, "只读"):
+                delivery.Repository.upload(self.target, VERSION, Path("file"))
+            with self.assertRaisesRegex(ValueError, "发布标签"):
+                self.source.push(self.head, delivery.MAIN)
+
+    def test_lagging_main_checks_once_by_default_and_has_a_bounded_wait(self):
+        with self.assertRaisesRegex(ValueError, "超时.*main"):
+            delivery.sync_main(self.source, self.target)
+        self.sleep.assert_not_called()
+        with patch.dict(os.environ, MIRROR_WAIT_SECONDS="31"), self.assertRaisesRegex(ValueError, "超时"):
+            delivery.sync_main(self.source, self.target)
+        self.assertEqual(self.sleep.call_args_list, [call(30), call(1)])
+        self.assertEqual(self.target.ref(delivery.MAIN), self.base)
+        for seconds in ("-1", "1201", "nan", ""):
+            with patch.dict(os.environ, MIRROR_WAIT_SECONDS=seconds), self.assertRaisesRegex(ValueError, "等待"):
+                delivery.sync_main(self.source, self.target)
+
+    def test_ahead_main_stops_without_waiting(self):
+        ahead = self.commit("个人仓库领先")
+        self.push(self.target, ahead, delivery.MAIN)
+        with patch.dict(os.environ, MIRROR_WAIT_SECONDS="1200"), self.assertRaisesRegex(ValueError, "领先或分叉"):
+            delivery.sync_main(self.source, self.target)
+        self.sleep.assert_not_called()
+        self.assertEqual(self.target.ref(delivery.MAIN), ahead)
 
     def test_refuse_divergent_main_and_preserve_independent_commit(self):
         delivery.git("switch", "-q", "-c", "private", self.base)
@@ -415,154 +497,164 @@ class LocalSyncTests(unittest.TestCase):
         self.assertEqual(self.target.ref(delivery.MAIN), independent)
         self.assertEqual(self.source.ref(delivery.MAIN), self.head)
 
-    def test_advance_again_when_source_changes_during_push(self):
-        newer = self.commit("同步期间合入的新提交")
-        push = self.target.push
+    def test_follow_new_source_head_even_if_both_matched_at_first_fetch(self):
+        self.push(self.target, self.head, delivery.MAIN)
+        newer = self.commit("核验期间合入的新提交")
+        read = self.source.ref
 
-        def advance(oid, ref):
-            push(oid, ref)
-            if oid == self.head:
-                self.push(self.source, newer, delivery.MAIN)
+        def advance(ref):
+            if read(ref) == self.head:
+                self.push(self.source, newer, ref)
+            return read(ref)
 
-        with patch.object(self.target, "push", advance):
+        def mirror(seconds):
+            self.elapse(seconds)
+            self.push(self.target, newer, delivery.MAIN)
+
+        self.sleep.side_effect = mirror
+        with patch.dict(os.environ, MIRROR_WAIT_SECONDS="1200"), patch.object(self.source, "ref", advance):
             self.assertEqual(delivery.sync_main(self.source, self.target), newer)
+        self.sleep.assert_called_once()
         self.assertEqual(self.target.ref(delivery.MAIN), newer)
 
-    def test_main_push_timeout_after_success_does_not_repeat_write(self):
-        push = self.target.push
-
-        def lose_response(oid, ref):
-            push(oid, ref)
-            raise subprocess.TimeoutExpired("git push", 1)
-
-        with patch.object(self.target, "push", side_effect=lose_response) as attempts:
-            self.assertEqual(delivery.sync_main(self.source, self.target), self.head)
-        attempts.assert_called_once_with(self.head, delivery.MAIN)
-        self.assertEqual(self.target.ref(delivery.MAIN), self.head)
-
-    def test_main_push_timeout_before_write_retries_if_both_refs_unchanged(self):
-        push = self.target.push
-
-        def fail_once(oid, ref):
-            if attempts.call_count == 1:
-                raise subprocess.TimeoutExpired("git push", 1)
-            push(oid, ref)
-
-        with patch.object(self.target, "push", side_effect=fail_once) as attempts:
-            self.assertEqual(delivery.sync_main(self.source, self.target), self.head)
-        self.assertEqual(attempts.call_args_list, [call(self.head, delivery.MAIN)] * 2)
-        self.assertEqual(self.target.ref(delivery.MAIN), self.head)
-
-    def test_main_continuous_source_updates_and_timeouts_share_three_attempts(self):
-        heads = [self.head]
-        push = self.target.push
-
-        def advance_and_lose_response(oid, ref):
-            self.assertEqual(oid, heads[-1])
-            push(oid, ref)
-            heads.append(self.commit(f"并发合入 {len(heads)}"))
-            self.push(self.source, heads[-1], ref)
-            raise subprocess.TimeoutExpired("git push", 1)
-
-        with patch.object(self.target, "push", side_effect=advance_and_lose_response) as attempts:
-            with self.assertRaises(ValueError):
-                delivery.sync_main(self.source, self.target)
-        self.assertEqual(attempts.call_count, 3)
-        self.assertEqual(self.target.ref(delivery.MAIN), heads[-2])
-        self.assertEqual(self.source.ref(delivery.MAIN), heads[-1])
-
-    def test_main_push_timeout_with_divergent_target_stops_without_retry(self):
-        delivery.git("switch", "-q", "-c", "private", self.base)
-        independent = self.commit("超时期间个人仓库独有提交")
-
-        def diverge(oid, ref):
-            self.push(self.target, independent, ref)
-            raise subprocess.TimeoutExpired("git push", 1)
-
-        with patch.object(self.target, "push", side_effect=diverge) as attempts:
-            with self.assertRaises(ValueError):
-                delivery.sync_main(self.source, self.target)
-        attempts.assert_called_once_with(self.head, delivery.MAIN)
-        self.assertEqual(self.target.ref(delivery.MAIN), independent)
-        self.assertEqual(self.source.ref(delivery.MAIN), self.head)
-
     def test_release_ref_is_read_back_and_peeled_before_publishing(self):
-        # 首次推送轻量标签，或对预检确认的既有附注标签发布草稿，均须保留原对象。
-        self.push(self.target, self.head, delivery.MAIN)
-        for repo, existing in ((self.target, None), (self.source, self.oid)):
-            with self.subTest(existing=existing):
-                oid = delivery.confirmed_release_tag(repo, VERSION, self.head, existing)
-                self.assertEqual(oid, existing or self.head)
-                self.assertEqual(repo.ref(TAG), oid)
-                delivery.publish(repo, SPEC, artifacts(self.head), self.head, oid, True, AUTHOR)
-                self.assertFalse(repo.row["draft"])
-                self.assertEqual(repo.ref(TAG), oid)
+        # 组织仓库首次推送轻量标签，或对已有附注标签发布草稿，均须保留原对象。
+        newer = "v1.2.4"
+        self.assertEqual(delivery.confirmed_release_tag(self.source, newer, self.head, None), self.head)
+        oid = delivery.confirmed_release_tag(self.source, VERSION, self.head, self.oid)
+        self.assertEqual(oid, self.oid)
+        delivery.publish(self.source, SPEC, artifacts(self.head), self.head, oid, True, AUTHOR)
+        self.assertFalse(self.source.row["draft"])
+        self.assertEqual(self.source.ref(TAG), oid)
         with self.assertRaisesRegex(ValueError, "未指向锁定提交"):
             delivery.confirmed_release_tag(self.source, VERSION, self.base, self.oid)
         with self.assertRaisesRegex(ValueError, "对象发生变化"):
-            delivery.confirmed_release_tag(self.target, VERSION, self.head, self.oid)
+            delivery.confirmed_release_tag(self.source, newer, self.head, self.oid)
 
-    def test_tag_conflict_even_when_the_peeled_commit_matches(self):
+    def test_tag_conflict_even_when_the_peeled_commit_matches_and_main_is_pending(self):
+        self.source.seed(SPEC, artifacts(self.head))
         self.push(self.target, self.head, TAG)
         self.assertNotEqual(self.head, self.oid)
-        with self.assertRaisesRegex(ValueError, "对象冲突"):
-            delivery.ensure_tag(self.target, TAG, self.oid)
+        with patch.dict(os.environ, MIRROR_WAIT_SECONDS="1200"), self.assertRaisesRegex(ValueError, "对象冲突"):
+            delivery.sync_release(self.source, self.target, VERSION, self.head)
+        self.sleep.assert_not_called()
         self.assertEqual(self.target.ref(TAG), self.head)
 
-    def test_mirror_older_release_uses_original_tag_and_bytes_without_promoting_it(self):
-        newer = self.commit("后续主分支变更")
-        self.push(self.source, newer, delivery.MAIN)
-        self.source.latest = self.target.latest = "v1.2.4"
+    def test_wait_for_service_to_mirror_main_tag_and_published_assets(self):
         files = artifacts(self.head)
         self.source.seed(SPEC, files)
-        self.assertEqual(self.target.ref(delivery.MAIN), self.base)
-        self.assertFalse(delivery.ancestor(self.head, self.base))
+        with self.assertRaisesRegex(ValueError, "超时.*标签"):
+            delivery.sync_release(self.source, self.target, VERSION, self.head)
         self.assertIsNone(self.target.ref(TAG))
-        delivery.sync_release(self.source, self.target, VERSION, self.head, AUTHOR)
-        self.assertEqual(self.target.ref(delivery.MAIN), newer)
+        self.assertFalse(self.target.writes)
+
+        def mirror(seconds):
+            self.elapse(seconds)
+            if not self.target.row:
+                self.push(self.target, self.head, delivery.MAIN)
+                self.push(self.target, self.oid, TAG)
+                self.target.seed(SPEC, {}, draft=True)
+            else:
+                self.target.seed(SPEC, files)
+
+        self.sleep.side_effect = mirror
+        with patch.dict(os.environ, MIRROR_WAIT_SECONDS="60"):
+            delivery.sync_release(self.source, self.target, VERSION, self.head)
+        self.assertEqual(self.now, 60)
         self.assertEqual(self.target.ref(TAG), self.oid)
-        self.assertEqual(self.target.files, files)
-        self.assertEqual(delivery.metadata(self.target.row), SPEC)
-        self.assertFalse(self.target.row["draft"])
-        self.assertEqual(self.target.latest, "v1.2.4")
-        self.target.writes.clear()
-        delivery.sync_release(self.source, self.target, VERSION, self.head, AUTHOR)
         self.assertFalse(self.target.writes)
 
-    def test_target_main_is_rechecked_after_downloading_before_creating_tag(self):
-        self.source.seed(SPEC, artifacts(self.head))
-        # 第一次读取时个人 main 落后，快进成功。模拟下载期间目标端退回了旧提交。
-        with patch.object(self.target, "fetch", side_effect=[self.base, self.base]) as fetch, \
-                self.assertRaisesRegex(ValueError, "个人 main 尚未包含"):
-            delivery.sync_release(self.source, self.target, VERSION, self.head, AUTHOR)
-        self.assertEqual(fetch.call_args_list, [call(delivery.MAIN), call(delivery.MAIN)])
-        self.assertIsNone(self.target.ref(TAG))
-        self.assertFalse(self.target.writes)
-
-    def test_beta_mirror_preserves_prerelease_without_promoting_it(self):
-        beta = "v1.3.0-beta.1"
-        ref = delivery.tag_ref(beta)
-        self.push(self.source, self.head, ref)
-        self.target.latest = VERSION
-        spec = dict(SPEC, tag_name=beta, prerelease=True)
-        self.source.seed(spec, artifacts(self.head, beta))
-        with patch.object(self.source, "latest_version", side_effect=AssertionError), \
-                patch.object(self.target, "latest_version", side_effect=AssertionError):
-            delivery.sync_release(self.source, self.target, beta, self.head, AUTHOR)
-        self.assertEqual(self.target.ref(ref), self.head)
-        self.assertEqual(delivery.metadata(self.target.row), spec)
+    def test_manual_historical_release_uses_original_assets_and_tag_commit(self):
+        version = "v0.1.0"
+        newer = self.commit("后续主分支变更")
+        files = artifacts(self.head, version, include_manifest=False)
+        for repo in (self.source, self.target):
+            self.push(repo, newer, delivery.MAIN)
+            self.push(repo, self.head, delivery.tag_ref(version))
+            repo.seed(dict(SPEC, tag_name=version), files)
+            repo.latest = VERSION
+        delivery.sync_release(self.source, self.target, version, "")
         self.assertEqual(self.target.latest, VERSION)
+        self.assertFalse(self.target.writes)
+
+    def test_waiting_for_main_does_not_redownload_unchanged_assets(self):
+        files = artifacts(self.head)
+        self.push(self.target, self.oid, TAG)
+        for repo in (self.source, self.target):
+            repo.seed(SPEC, files)
+        with patch.dict(os.environ, MIRROR_WAIT_SECONDS="31"), \
+                patch.object(self.target, "download", wraps=self.target.download) as download, \
+                self.assertRaisesRegex(ValueError, "超时.*main"):
+            delivery.sync_release(self.source, self.target, VERSION, self.head)
+        self.assertEqual(download.call_count, len(files))
+        self.assertEqual(self.sleep.call_count, 2)
+
+    def test_release_changed_during_download_cannot_pass_final_readback(self):
+        files = artifacts(self.head)
+        self.push(self.target, self.head, delivery.MAIN)
+        self.push(self.target, self.oid, TAG)
+        for repo in (self.source, self.target):
+            repo.seed(SPEC, files)
+        download = self.target.download
+
+        def change(asset):
+            self.target.row["body"] = "下载期间说明已变更"
+            return download(asset)
+
+        with patch.object(self.target, "download", change), self.assertRaisesRegex(ValueError, "个人版本.*变化"):
+            delivery.sync_release(self.source, self.target, VERSION, self.head)
+        self.sleep.assert_not_called()
+
+    def test_conflicting_published_release_stops_even_before_tag_or_main_arrives(self):
+        files = artifacts(self.head)
+        self.source.seed(SPEC, files)
+        self.target.seed(SPEC, files)
+        for change in (dict(name="different"), dict(body="different"), dict(prerelease=True),
+                       dict(published_at=None), dict(assets=[])):
+            with self.subTest(change=change), patch.dict(self.target.row, change), \
+                    patch.dict(os.environ, MIRROR_WAIT_SECONDS="1200"), self.assertRaisesRegex(ValueError, "个人"):
+                delivery.sync_release(self.source, self.target, VERSION, self.head)
+        self.target.files.clear()
+        self.target.seed(SPEC, artifacts(self.head, path="skills/other/SKILL.md"))
+        with patch.dict(os.environ, MIRROR_WAIT_SECONDS="1200"), self.assertRaisesRegex(ValueError, "附件"):
+            delivery.sync_release(self.source, self.target, VERSION, self.head)
+        self.sleep.assert_not_called()
+        self.assertFalse(self.target.writes)
+
+    def test_beta_release_rechecks_main_after_downloading_without_promoting(self):
+        beta = "v1.3.0-beta.1"
+        spec = dict(SPEC, tag_name=beta, prerelease=True)
+        files = artifacts(self.head, beta)
+        for repo in (self.source, self.target):
+            self.push(repo, self.head, delivery.MAIN)
+            self.push(repo, self.head, delivery.tag_ref(beta))
+            repo.seed(spec, files)
+            repo.latest = VERSION
+        newer = self.commit("下载期间组织主线更新")
+        download = self.target.download
+
+        def advance(asset):
+            if self.source.ref(delivery.MAIN) != newer:
+                self.push(self.source, newer, delivery.MAIN)
+            return download(asset)
+
+        with patch.object(self.target, "download", advance), self.assertRaisesRegex(ValueError, "超时.*main"):
+            delivery.sync_release(self.source, self.target, beta, self.head)
+        self.push(self.target, newer, delivery.MAIN)
+        delivery.sync_release(self.source, self.target, beta, self.head)
+        self.assertEqual(self.target.latest, VERSION)
+        self.assertFalse(self.target.writes)
 
     def test_wrong_commit_unpublished_or_corrupt_source_never_creates_target_tag(self):
         self.source.seed(SPEC, artifacts(self.head), draft=True)
         with self.assertRaisesRegex(ValueError, "尚未发布"):
-            delivery.sync_release(self.source, self.target, VERSION, self.head, AUTHOR)
+            delivery.sync_release(self.source, self.target, VERSION, self.head)
         self.source.row.update(draft=False, published_at="2026-01-01")
         with self.assertRaisesRegex(ValueError, "发布提交"):
-            delivery.sync_release(self.source, self.target, VERSION, self.base, AUTHOR)
+            delivery.sync_release(self.source, self.target, VERSION, self.base)
         self.source.files["SHA256SUMS"] = b"corrupt"
         with self.assertRaisesRegex(ValueError, "摘要不符"):
-            delivery.sync_release(self.source, self.target, VERSION, self.head, AUTHOR)
+            delivery.sync_release(self.source, self.target, VERSION, self.head)
         self.assertIsNone(self.target.ref(TAG))
         self.assertFalse(self.target.writes)
 

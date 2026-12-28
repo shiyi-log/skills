@@ -1,7 +1,10 @@
 """验证共享工作流规则的静态契约，不访问或写入任何远端。"""
 
-import unittest
+import json
 from pathlib import Path
+import unittest
+
+import yaml
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -17,6 +20,25 @@ LEDGER = REPOSITORY / "skills/project-ledger/SKILL.md"
 class WorkflowPolicyTests(unittest.TestCase):
     def read(self, path: Path) -> str:
         return path.read_text(encoding="utf-8")
+
+    def test_only_source_publication_can_write_and_mirror_receives_no_secrets(self) -> None:
+        directory = REPOSITORY / ".github/workflows"
+        for name in ("pr-ci", "release", "sync-main"):
+            flow = yaml.load(self.read(directory / f"{name}.yml"), Loader=yaml.BaseLoader)
+            with self.subTest(workflow=name):
+                self.assertNotIn("secrets", flow["on"].get("workflow_call", {}))
+                self.assertNotRegex(json.dumps(flow), r"(?i)\bsecrets\s*[.\[]")
+                self.assertNotIn("MIRROR_TOKEN", flow.get("env", {}))
+                for key, job in flow["jobs"].items():
+                    self.assertNotIn("secrets", job)
+                    self.assertNotIn("MIRROR_TOKEN", job.get("env", {}))
+                    access = "write" if (name, key) == ("release", "publish") else "read"
+                    self.assertEqual(job.get("permissions", flow["permissions"]), {"contents": access})
+                    for step in job.get("steps", []):
+                        action = step.get("uses", "").partition("@")[0].lower()
+                        self.assertNotEqual(action, "actions/create-github-app-token")
+                        self.assertNotIn("private-key", step.get("with", {}))
+                        self.assertNotIn("MIRROR_TOKEN", step.get("env", {}))
 
     def test_shared_policy_declares_target_and_direction(self) -> None:
         text = self.read(SYNC)

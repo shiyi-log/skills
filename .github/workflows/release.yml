@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  # 所有正式版、预发布和补跑共享队列，覆盖准备、发布及显式镜像调用。
+  # 所有正式版、预发布和补跑共享队列，覆盖准备、发布和只读镜像核验。
   group: skills-release
   queue: max
 
@@ -109,5 +109,3 @@ jobs:
     with:
       version: ${{ inputs.version }}
       commit: ${{ inputs.commit }}
-    secrets:
-      SKILLS_MIRROR_PRIVATE_KEY: ${{ secrets.SKILLS_MIRROR_PRIVATE_KEY }}
