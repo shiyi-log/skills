@@ -9,7 +9,16 @@ from urllib.parse import unquote, urlsplit
 import yaml
 from markdown_it import MarkdownIt
 
-MARKDOWN = MarkdownIt("commonmark").enable("table")
+
+class DistributionMarkdown(MarkdownIt):
+    def validateLink(self, url: str) -> bool:
+        # 默认解析器把 file: 链接当作文本，检查器仍需报告这种本机依赖。
+        if url.lower().startswith("file:"):
+            raise ValueError("本地文件链接应使用相对路径，不能使用 file: URL")
+        return super().validateLink(url)
+
+
+MARKDOWN = DistributionMarkdown("commonmark").enable("table")
 
 
 class UniqueKeyLoader(yaml.SafeLoader):
@@ -107,9 +116,14 @@ def check_links(path: Path, text: str, root: Path) -> set[Path]:
             if child.type not in ("link_open", "image"):
                 continue
             url = urlsplit(child.attrGet("href" if child.type == "link_open" else "src") or "")
-            if url.scheme or url.netloc or not url.path:
+            local_path = unquote(url.path)
+            # 盘符会被 urlsplit 识别为单字符协议。即使当前文件存在，绝对路径也无法随包迁移。
+            if (not url.scheme or len(url.scheme) == 1) and local_path.startswith(("/", "\\")) and not url.netloc:
+                line = token.map[0] + 1 if token.map else "?"
+                raise ValueError(f"{path.relative_to(root)} 第 {line} 行附近的本地链接应使用相对路径")
+            if url.scheme or url.netloc or not local_path:
                 continue
-            dest = (path.parent / unquote(url.path)).resolve()
+            dest = (path.parent / local_path).resolve()
             if not dest.is_relative_to(root) or not dest.exists():
                 line = token.map[0] + 1 if token.map else "?"
                 raise ValueError(f"{path.relative_to(root)} 第 {line} 行附近的链接缺失或超出分发目录")

@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 版本号，如 v1.2.3 或 v1.2.3-beta.1
+        required: true
+        type: string
+      commit:
+        description: 当前组织 main 的完整 40 位提交 SHA
+        type: string
+        required: true
+      title:
+        description: 发布标题
+        type: string
+        required: true
+      notes:
+        description: 发布说明
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  # 所有正式版、预发布和补跑共享队列，覆盖准备、发布及显式镜像调用。
+  group: skills-release
+  queue: max
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'shiyi-work/skills' &&
+      github.repository_id == '1503371727' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      artifact: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit }}
+          VERSION: ${{ inputs.version }}
+          TITLE: ${{ inputs.title }}
+          NOTES: ${{ inputs.notes }}
+        run: python3 -I -B tools/delivery.py plan
+      - if: steps.plan.outputs.build == 'true'
+        uses: ./.github/actions/check-project
+      - name: 从锁定提交构建一次
+        if: steps.plan.outputs.build == 'true'
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          test "$COMMIT" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          python -I tools/package_release.py "$COMMIT" "$RUNNER_TEMP/release"
+          cd "$RUNNER_TEMP/release"
+          sha256sum -c SHA256SUMS
+      - id: archive
+        if: steps.plan.outputs.build == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skills-${{ github.sha }}
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          path: ${{ runner.temp }}/release/
+          merge-multiple: true
+      - name: 校验原件、打标、上传草稿并发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit }}
+          VERSION: ${{ inputs.version }}
+          TITLE: ${{ inputs.title }}
+          NOTES: ${{ inputs.notes }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: python3 -I -B tools/delivery.py publish "$RUNNER_TEMP/release"
+
+  mirror:
+    needs: [prepare, publish]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      (needs.publish.result == 'success' ||
+       (needs.prepare.outputs.build == 'false' && needs.publish.result == 'skipped'))
+    uses: ./.github/workflows/sync-main.yml
+    with:
+      version: ${{ inputs.version }}
+      commit: ${{ inputs.commit }}
+    secrets:
+      SKILLS_MIRROR_PRIVATE_KEY: ${{ secrets.SKILLS_MIRROR_PRIVATE_KEY }}

@@ -172,6 +172,20 @@ class ReleaseCheckTests(unittest.TestCase):
         self.entry.write_text(ENTRY + "\n[依赖仓库](../../README.md)", encoding="utf-8")
         self.check("skills", code=1)
 
+    def test_machine_local_links_are_not_portable_even_if_the_target_exists(self) -> None:
+        guide = self.skill / "guide.md"
+        guide.write_text("# 使用指南", encoding="utf-8")
+        for url in (guide.as_posix(), guide.as_posix().replace("/", "%2F"), guide.as_uri(), "C:/docs/guide.md"):
+            with self.subTest(url=url):
+                self.entry.write_text(ENTRY + f"\n[指南]({url})", encoding="utf-8")
+                self.assertIn("相对路径", self.check("skills", code=1))
+        self.entry.write_text(ENTRY + "\n[指南](guide.md)\n\n[外部](//example.org/docs)\n", encoding="utf-8")
+        self.check("skills")
+
+    def test_index_requires_portable_links(self) -> None:
+        self.index.write_text(f"[示例]({self.entry.as_posix()})", encoding="utf-8")
+        self.assertIn("相对路径", self.check("skills", "--index", "README.md", code=1))
+
     def test_missing_image_in_reference(self) -> None:
         (self.skill / "guide.md").write_text("![图片](missing.png)", encoding="utf-8")
         self.assertIn("guide.md", self.check("skills", code=1))

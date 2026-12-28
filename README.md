@@ -38,7 +38,7 @@ python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/inst
 在 `shiyi-log` 和 `shiyi-work` 协作的项目中，默认从组织 main 建个人功能分支，向组织 main 开草稿 PR。组织要求 Shiyi PR Agent 时，先由未参与实现的 Codex 代理审查候选，再核对组织 PR 上同一提交的机器人检查和 CI。其他项目按各自的仓库角色和保护规则执行。
 
 - 仅合并已有 PR 时使用 `$pr-merge`，给出仓库和 PR 编号。只问能否合并时仅检查状态。
-- 从提交、推送到合并发布时使用 `$pr-to-release`。需要同步个人 main 时，另行明确同步范围和目标。
+- 从提交、推送到合并发布时使用 `$pr-to-release`。采用 V2.0 时，每次组织 main 更新即快进个人 main，不等待发版。发布成功后再复制原始标签、发布说明和附件。其他项目沿用已确认的授权和镜像策略。
 - 缺少配套技能时保留可核实的结果，不能跳过必需审查或同步保护。
 
 ## v0.5.1 的技能
@@ -82,7 +82,7 @@ python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/inst
 
 | 技能 | 适用任务 |
 | --- | --- |
-| [pr-to-release](skills/pr-to-release/SKILL.md) | 从个人功能分支发起组织 PR，跟踪审查、CI、合并、发布和获准的回同步 |
+| [pr-to-release](skills/pr-to-release/SKILL.md) | 从个人功能分支发起组织 PR，跟踪审查和 CI，合并后同步 main，按需发布并核验镜像 |
 | [pr-merge](skills/pr-merge/SKILL.md) | 接续已有 PR，核对来源、目标、审查顺序和必需检查，绑定候选提交合并 |
 | [remote-branch-sync](skills/remote-branch-sync/SKILL.md) | 按授权核对本地与远端分支的提交关系，只做安全快进，附[同步报告模板](skills/remote-branch-sync/references/sync-report.md) |
 | [production-deployment](skills/production-deployment/SKILL.md) | 制定上线方案，核对备份、数据迁移、分批切换和回滚条件 |
@@ -107,20 +107,25 @@ python3 skills/data-reconciliation/scripts/reconcile.py left.csv right.csv
 
 ## 发布前检查
 
-面向 `main` 的 Pull Request 和合并队列会触发 `Project PR CI`。工作流检查技能入口、界面和文档索引，串行运行技能集与控制台两套测试，再从待测提交试打包并校验 ZIP。任一测试集为空或全部跳过时，检查失败。试打包不会发布附件。
+面向 `main` 的 PR 和合并队列会触发 `Project PR CI`。组织主分支要求该检查和 `PR Agent - Review` 同时通过。仍需由未参与实现的 Codex 独立审查最新差异，解决阻断意见，确认最新提交和合并候选。
 
-在源码仓库根目录使用 Python 3.12 或更新版本的独立环境，并确保已安装 Git 2.28 或更新版本。
+在源码仓库根目录使用独立的 Python 3.12 环境、Git 2.28 或更新版本，以及 Node.js 22.12 或更新版本。控制台日常运行无需 Node.js。
 
 ```sh
 python3 -m pip install -r skills/skill-release-check/scripts/requirements.txt -r console/requirements.txt
-python3 skills/skill-release-check/scripts/check_skills.py skills --index README.md --require-ui
-python3 -m unittest discover -s tests
-python3 -m unittest discover -s console/tests
+python3 -m pip check
+python3 -I -B tools/check_project.py
 ```
 
-前两步会安装检查器依赖并核对技能入口、界面字段、文档引用和索引。随后分别运行技能集和控制台的回归测试。分支同步测试只在本地临时仓库中运行，覆盖忽略文件冲突、附注标签和指定提交的授权范围。使用其他技能时无需安装这些依赖。
+检查会核对技能入口、界面、文档和索引，依次运行两组 Python 回归测试和前端测试。Git 传输测试使用临时仓库，发布测试模拟远端响应。PR 最后会从合并候选试打包、验证 ZIP 和 SHA256SUMS，不上传发布附件。
 
-发布人员核实提交后，在源码仓库运行 `python3 tools/package_release.py HEAD /path/to/empty-output`。脚本读取指定提交的版本及文件，生成带控制台、28 个技能、发行清单和许可证的 ZIP，并单独输出 SHA256SUMS。GitHub 自动生成的源码归档不包含这份发行清单。
+本地试打包可运行 `python3 -I tools/package_release.py HEAD /path/to/empty-output`。脚本从指定提交读取版本和文件，ZIP 内包含控制台、技能、许可证以及标明提交、文件摘要和权限的 RELEASE.json。GitHub 自动生成的源码归档不包含这份发行清单。
+
+## 主分支与发布自动化
+
+- 组织 `main` 更新触发 `Sync main and releases`。手动补跑时留空版本只同步分支，填写版本则同时核验该版本并补齐标签与附件。
+- 发布前通过 PR 更新版本和变更说明。需要发版时在组织 `main` 手动运行 `Release`，填写与 README 一致的版本、完整提交 SHA、标题和说明。支持 `vX.Y.Z` 和 `vX.Y.Z-beta.N`。工作流复用测试入口，只构建一次，核验草稿附件后发布，再显式调用镜像任务。
+- 镜像需要已授权的写入通道。首次接入、工作流变更复核、故障补跑和回退步骤见源码仓库的 `.github/DELIVERY.md`。缺少授权或存在冲突时任务会报错，已发布的组织版本仍保留。
 
 ## 使用范围
 

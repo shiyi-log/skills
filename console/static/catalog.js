@@ -10,7 +10,7 @@ export const groups = {
   other: ['其他', 'folder', 'slate']
 };
 
-// 缺少中文界面的旧技能使用简短中文释义，详情始终读取原文件。
+// 目录预设只补足缺失的字段，不覆盖用户填写的名称和说明。
 const items = [
   ['project-review','quality','scan-search','blue'],
   ['implement-and-commit','code','square-terminal','violet'],
@@ -69,5 +69,6 @@ const byId = new Map(items.map(([id,group,icon,color,title,summary],order) =>
 export function decorate(skill) {
   const [,group,icon,color] = patterns.find(([pattern]) => pattern.test(skill.id)) || [null,'other','blocks','green'];
   const item = byId.get(skill.id) || {group,icon,color,order:items.length};
-  return {...skill, ...item, title:item.title || skill.title, summary:item.summary || skill.description};
+  return {...item, ...skill, title:skill.title || item.title || skill.id,
+    summary:skill.summary || skill.description || item.summary || ''};
 }

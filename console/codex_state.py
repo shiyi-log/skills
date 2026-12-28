@@ -8,12 +8,47 @@ import stat
 import tomllib
 from pathlib import Path
 
+import yaml
+
+if __package__:
+    from .skill_metadata import load_frontmatter
+    from .skill_store import FILE_LIMIT, SkillError, _read
+else:
+    from skill_metadata import load_frontmatter
+    from skill_store import FILE_LIMIT, SkillError, _read
+
 
 class StateError(Exception):
     """可直接显示的状态提示，不包含配置原文或进程日志。"""
 
 
 _NAME = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,159}")
+_HEADER = re.compile(rb"\A(?:\xef\xbb\xbf)?---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", re.S)
+
+
+def _entry_name(path):
+    """名称规则匹配文件头，名称缺省时与 CLI 一样使用技能目录名。"""
+    try:
+        # 与技能详情共用单文件读取上限。256 KiB 仅约束编辑时提交的正文。
+        content, _ = _read(None, path, FILE_LIMIT)
+        header = _HEADER.match(content)
+        if not header:
+            return None
+        name = load_frontmatter(header[1]).get("name")
+        if name is None:
+            return path.parent.name
+        return (name.strip() or path.parent.name) if isinstance(name, str) else None
+    except (SkillError, OSError, ValueError, yaml.YAMLError, RecursionError):
+        return None
+
+
+def _file_key(path):
+    # 路径的大小写在不同文件系统上规则不同，按实际文件匹配。
+    try:
+        info = path.stat()
+        return info.st_dev, info.st_ino
+    except OSError:
+        return None
 
 
 class CodexState:
@@ -44,27 +79,35 @@ class CodexState:
 
     def _settings(self):
         try:
-            info = self.config.lstat()
+            try:
+                info = self.config.lstat()
+            except FileNotFoundError:
+                return {}, {}
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise StateError("配置文件是链接或特殊文件，拒绝修改。")
             with self.config.open("rb") as source:
                 configs = tomllib.load(source).get("skills", {}).get("config", [])
             if not isinstance(configs, list):
                 raise ValueError
-            paths, names = set(), set()
-            for item in configs:
+            # CLI 按声明顺序应用规则。保留最后一条匹配的位置，包括显式启用。
+            paths, names = {}, {}
+            for index, item in enumerate(configs):
                 if not isinstance(item, dict) or type(item.get("enabled")) is not bool:
                     raise ValueError
-                if item["enabled"]:
-                    continue
-                if "path" in item:
-                    paths.add(self.home / item["path"])
-                if "name" in item:
-                    names.add(item["name"])
+                rule = (index, item["enabled"])
+                if "path" in item and "name" not in item:
+                    # 与 App Server 一致，~ 指向用户 HOME，仅普通相对路径基于 CODEX_HOME。
+                    configured = Path(item["path"]).expanduser()
+                    path = configured if configured.is_absolute() else self.home / configured
+                    key = _file_key(Path(os.path.normpath(path)))
+                    if key is not None:
+                        paths[key] = rule
+                elif "name" in item and "path" not in item:
+                    if not isinstance(item["name"], str):
+                        raise ValueError
+                    names[item["name"]] = rule
             return paths, names
-        except FileNotFoundError:
-            return set(), set()
-        except (AttributeError, OSError, TypeError, ValueError):
+        except (AttributeError, OSError, TypeError, ValueError, RuntimeError):
             raise StateError("无法解析 Codex 技能配置，请检查 config.toml。") from None
 
     def status(self, force=False) -> dict[str, bool]:
@@ -74,7 +117,12 @@ class CodexState:
             return {}
         if force:
             return self._run(entries)
-        return {key: path not in paths and key not in names for key, path in entries.items()}
+        states = {}
+        for key, path in entries.items():
+            by_path = paths.get(_file_key(path), (-1, True)) if paths else (-1, True)
+            by_name = names.get(_entry_name(path), (-1, True)) if names else (-1, True)
+            states[key] = max(by_path, by_name)[1]
+        return states
 
     def set_enabled(self, skill_id: str, enabled: bool) -> bool:
         if not isinstance(skill_id, str) or type(enabled) is not bool:
@@ -123,7 +171,10 @@ class CodexState:
             result = await call("skills/list", {"cwds": [str(self.home)], "forceReload": True}, req_id)
             skills = result["data"][0]["skills"]
             by_path = {s["path"]: s for s in skills if s.get("scope") == "user"}
-            return {k: by_path[str(p)] for k, p in entries.items() if str(p) in by_path}
+            found = {k: by_path[str(p)] for k, p in entries.items() if str(p) in by_path}
+            if any(type(s.get("enabled")) is not bool for s in found.values()):
+                raise StateError("无法确认 Codex 的实际状态，请刷新后再操作。")
+            return found
 
         try:
             client = {"name": "skills_console", "version": "1.0"}
@@ -135,11 +186,15 @@ class CodexState:
             if target is not None:
                 if target not in live or self._entries().get(target) != entries[target]:
                     raise StateError("Codex 未加载该技能，或文件已经变化，请刷新。")
-                _, names = self._settings()
-                if enabled and live[target]["name"] in names:
-                    raise StateError("此技能被名称规则禁用，请先在 Codex 中核对该规则。")
                 # 精确到用户技能入口，避免更改插件或其他同名技能。
                 if live[target]["enabled"] is not enabled:
+                    _, names = self._settings()
+                    # CLI 启用时会删除路径项，无法还原覆盖名称禁用的显式启用例外。
+                    # 即使写接口返回成功，重新扫描也会再次停用。不要破坏原有例外。
+                    if not names.get(live[target]["name"], (-1, True))[1]:
+                        if not enabled:
+                            raise StateError("此技能由路径例外启用，停用后无法自动恢复例外。请先在 Codex 中核对名称规则。")
+                        raise StateError("此技能被名称规则禁用，请先在 Codex 中核对该规则。")
                     params = {"path": str(entries[target]), "enabled": enabled}
                     result = await call("skills/config/write", params, 3)
                     live = await scan(4)

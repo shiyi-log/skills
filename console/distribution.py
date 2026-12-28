@@ -11,7 +11,8 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-VERSION = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
+STABLE = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
+VERSION = re.compile(STABLE.pattern + r"(?:-beta\.[1-9][0-9]*)?")
 
 
 def _bundle(repo, dest):
@@ -25,6 +26,13 @@ def _bundle(repo, dest):
     files = data.get("files")
     if not isinstance(files, dict) or not files:
         raise ValueError("缺少技能校验清单")
+    # 旧版清单只记录内容。新包从 Git 的执行位生成权限，不继承解压工具的默认值。
+    modes = data.get("modes")
+    if "modes" not in data and data["version"] in ("v0.5.0", "v0.5.1"):
+        modes = dict.fromkeys(files, 0o644)
+    if (not isinstance(modes, dict) or modes.keys() != files.keys()
+            or any(type(mode) is not int or mode not in (0o644, 0o755) for mode in modes.values())):
+        raise ValueError("无效的发行文件权限")
     # 只复制清单内的普通文件，避免把解压后本机新增的文件带入恢复源。
     for name, digest in files.items():
         parts = name.split("/")
@@ -41,6 +49,7 @@ def _bundle(repo, dest):
         target = dest / name
         target.parent.mkdir(exist_ok=True, parents=True)
         with target.open("xb") as f:
+            os.fchmod(f.fileno(), modes[name])
             f.write(content)
     return data["version"]
 
@@ -59,8 +68,8 @@ def _git(repo, dest):
     if Path(os.fsdecode(git("rev-parse", "--show-toplevel")).rstrip("\n")).resolve() != repo:
         raise ValueError("仓库根目录不符")
     tags = git("tag", "--list", "v*", "--sort=-v:refname").decode().splitlines()
-    tag = next(t for t in tags if VERSION.fullmatch(t))
-    export = git("archive", "--format=tar", f"refs/tags/{tag}", "--", "skills")
+    tag = next(t for t in tags if STABLE.fullmatch(t))
+    export = git("-c", "tar.umask=0022", "archive", "--format=tar", f"refs/tags/{tag}", "--", "skills")
     with tarfile.open(fileobj=io.BytesIO(export)) as archive:
         if any(not (m.isfile() or m.isdir()) for m in archive):
             raise ValueError("异常的发行目录")
@@ -77,6 +86,10 @@ def baseline(repo: Path):
             loader = _bundle if os.path.lexists(repo / "RELEASE.json") else _git
             tag = loader(repo, dest)
             location = dest / "skills"
+            # Git 发行目录统一为 0755。ZIP 复制和 tar 解压都会受进程 umask
+            # 影响，显式核定各层目录，避免同一版本生成不同的权限差异。
+            for directory, _, _ in os.walk(location):
+                os.chmod(directory, 0o755)
         except (OSError, subprocess.SubprocessError, StopIteration, tarfile.TarError, ValueError, RuntimeError):
             # 校验失败时不回退到工作区，避免恢复来源混淆。
             location, tag = dest / "unavailable", ""

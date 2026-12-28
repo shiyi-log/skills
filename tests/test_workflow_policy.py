@@ -77,15 +77,18 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertNotIn("自动执行 fetch", text)
         self.assertNotIn("自动执行 push", text)
 
-    def test_local_commit_and_merge_do_not_authorize_personal_main_push(self) -> None:
+    def test_local_baseline_and_project_authorization_are_separate(self) -> None:
         implementation = self.read(IMPLEMENT)
-        self.assertIn("只做本地提交时不 fetch、不推送", implementation)
+        self.assertIn("仅本地开发不推送", implementation)
+        self.assertIn("只读审查不更改本地引用", implementation)
+        self.assertIn("git fetch --no-tags <组织远端> refs/heads/main", implementation)
+        self.assertIn("'refs/tags/*:refs/tags/*'", implementation)
+        self.assertIn("同名不同对象时停止", implementation)
         release = self.read(PR_TO_RELEASE)
-        self.assertIn("合并或发布不自动授权同步", release)
+        self.assertIn("其他项目只按已确认的策略和任务范围执行", release)
         self.assertIn("实际合并 SHA", release)
         for path, workflow in ((IMPLEMENT, implementation), (PR_TO_RELEASE, release)):
             with self.subTest(skill=path.parent.name):
-                self.assertIn("完整对齐", workflow)
                 self.assertIn("shiyi-work", workflow)
                 self.assertIn("shiyi-log", workflow)
                 self.assertIn("个人 main 写入授权", workflow)
@@ -169,24 +172,37 @@ class WorkflowPolicyTests(unittest.TestCase):
             self.assertIn("O = L = P", document)
             self.assertIn("待核实", document)
 
-    def test_full_delivery_verifies_release_before_sync(self) -> None:
+    def test_every_v2_main_update_syncs_before_optional_release(self) -> None:
         text = self.read(PR_TO_RELEASE)
         stages = [
             "确认基线",
             "固定来源与组织 PR",
             "核验组织侧 CI",
             "按审批和保护规则合并",
-            "发布与回读",
-            "按授权回同步",
+            "同步主分支并清理功能分支",
+            "按需发布与镜像",
         ]
         headings = [line[3:] for line in text.splitlines() if line.startswith("## ")]
         self.assertEqual([title for title in headings if title in stages], stages)
         self.assertIn("不补做未授权的写入", text)
-        sync = text.split("## 按授权回同步", 1)[1]
-        self.assertIn("仅在发布核验通过后回同步", sync)
+        sync = text.split("## 同步主分支并清理功能分支", 1)[1].split("## 按需发布与镜像", 1)[0]
+        self.assertIn("每次组织 main 更新即自动快进个人 main，无需等待发版", sync)
+        self.assertIn("每次组织 main 更新后自动跟随组织最新 main", self.read(SYNC))
+        self.assertIn("仅授权本地同步时只处理本地", sync)
+        self.assertIn("没有镜像则跳过镜像步骤", text)
+        self.assertNotIn("仅在发布核验通过后回同步", text)
         self.assertIn("重新 fetch 组织和个人 main", sync)
         self.assertIn("组织最新提交 O 包含 M", sync)
         self.assertIn("压缩或变基合并后个人 main 可能分叉", sync)
+
+    def test_cleanup_requires_verified_merged_head_and_unused_branch(self) -> None:
+        release = self.read(PR_TO_RELEASE)
+        merge = self.read(PR_MERGE)
+        for phrase in ("PR 合并时的源 SHA", "无后续改动", "worktree 占用", "无法确认则保留", "不得清理 main"):
+            self.assertIn(phrase, release)
+        for phrase in ("merged PR record and original source SHA", "no subsequent changes",
+                       "no other PR or worktree", "Never delete a main branch"):
+            self.assertIn(phrase, merge)
 
     def test_organization_candidate_preserves_personal_main(self) -> None:
         text = self.read(PR_TO_RELEASE)
@@ -292,17 +308,21 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertIn("If the head or base changed", merge)
         self.assertIn("bind the operation to the verified head SHA", merge)
         self.assertIn("actual merged SHA for squash and rebase merges", merge)
-        self.assertIn("verify the release before synchronizing", merge)
+        self.assertIn("synchronize main after each merge without waiting for a release", merge)
+        self.assertIn("Default to Squash Merge", merge)
+        self.assertIn("independent Codex review of the latest diff", merge)
+        self.assertIn("Missing, skipped, timed-out or stale results do not count as success", merge)
 
     def test_merge_only_keeps_runner_preflight_and_sync_guards(self) -> None:
         merge = self.read(PR_MERGE)
-        checks, sync = merge.split("## Synchronize the local target branch", 1)
+        checks, sync = merge.split("## Synchronize the target branch and clean up", 1)
         self.assertIn("Before triggering a check", checks)
         self.assertIn("self-hosted runner checks", checks)
         self.assertIn("inspect read-only", checks)
         self.assertIn("A pinned SHA must equal O exactly", sync)
         self.assertIn("stop if either moved", sync)
-        self.assertIn("never grants permission to update personal main", sync)
+        self.assertIn("Other projects follow their own policy", sync)
+        self.assertIn("If the mirror is ahead or diverged, stop and report", sync)
         for path in (IMPLEMENT, PR_MERGE):
             with self.subTest(skill=path.parent.name):
                 text = self.read(path)
@@ -344,16 +364,37 @@ class WorkflowPolicyTests(unittest.TestCase):
         text = self.read(PR_TO_RELEASE)
         self.assertNotIn("变更性质和兼容性选择版本", text)
         self.assertIn("不猜版本或发布目标", text)
-        release = text.split("## 发布与回读", 1)[1].split("## ", 1)[0]
+        release = text.split("## 按需发布与镜像", 1)[1].split("## ", 1)[0]
         for phrase in (
+            "仅在任务包含发版或已有明确发布策略时执行",
+            "每个目标平台只构建一次",
             "指向不同提交时停止并报告冲突",
-            "写入超时先查远端状态",
+            "先查远端状态再决定是否重试",
             "标签剥离后的提交",
             "比对校验值",
-            "发布失败或证据不足时停止完整流程",
+            "发布失败或证据不足时停止版本镜像",
+            "保留附注及签名",
+            "同名不同对象时停止并告警",
+            "禁止二次构建",
+            "不覆盖已发布附件",
+            "镜像失败不撤销组织发布",
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, release)
+        order = [
+            "锁定已验证的组织 main 完整提交 SHA",
+            "执行发布前测试",
+            "生成附件清单和 SHA256 校验文件",
+            "创建版本标签",
+            "先创建组织 Release 草稿",
+            "逐文件 SHA256 后再发布",
+            "组织发布成功后",
+            "同步原始 Git Tag",
+            "创建个人 Release 草稿",
+            "回读双方版本",
+        ]
+        positions = [release.index(phrase) for phrase in order]
+        self.assertEqual(positions, sorted(positions))
 
 
 if __name__ == "__main__":

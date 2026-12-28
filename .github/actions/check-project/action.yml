@@ -1,0 +1,17 @@
+name: 项目检查
+description: 对当前检出的候选运行技能、控制台和交付回归测试
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: "22"
+        package-manager-cache: false
+    - shell: bash
+      run: |
+        python -I -m pip install --only-binary=:all: -r skills/skill-release-check/scripts/requirements.txt -r console/requirements.txt
+        python -I -m pip check
+        python -I -B tools/check_project.py

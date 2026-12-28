@@ -15,11 +15,14 @@ const when=t=>t?dateFmt.format(t*1000):'未知';
 const get=(k,def)=>{try{return JSON.parse(localStorage.getItem('local-skills:'+k))??def;}catch{return def;}};
 const save=(k,v)=>{try{localStorage.setItem('local-skills:'+k,JSON.stringify(v));}catch{notify('浏览器不允许保存偏好',true);}};
 const pages={library:['技能库','layout-grid'],favorites:['我的收藏','star'],diff:['版本对比','git-compare-arrows'],backups:['备份与恢复','history']};
-const types={release:'正式版',custom:'本地定制',modified:'已修改'};
 const backupTypes={manual:'手动备份',auto:'自动备份',existing:'历史备份'};
 const state={page:'library',source:'all',status:'all',group:'',query:'',view:get('view','grid'),
   favorites:new Set(get('favorites',[])),rows:[],backups:[],busy:false,sort:get('sort','default'),
-  version:'',path:'',warning:'',synced:null};
+  version:'',path:'',warning:'',backupWarning:'',syncRequested:false,synced:null};
+const types={
+  get release(){return state.version.includes('-beta.')?'预发布版':'正式版';},
+  custom:'本地定制',modified:'已修改'
+};
 let toastTimer,modalVersion=0,refreshPending=false;
 const find=id=>state.rows.find(s=>s.id===id);
 const attr=(k,v)=>`data-${k}="${esc(v)}"`;
@@ -126,7 +129,7 @@ function skillCard(s){
 const statuses={all:'全部状态',on:'已启用',off:'已停用',issues:'需检查'};
 const sorts={default:'默认排序',recent:'最近更新',name:'名称排序'};
 function filters(base){
-  const tabs=[['all','全部'],['release','正式版'],['custom','本地定制']];
+  const tabs=[['all','全部'],['release',types.release],['custom',types.custom]];
   if(base.some(s=>s.source==='modified')||state.source==='modified')tabs.push(['modified','已修改']);
   return `<div class="tools"><div class="tabs">
   ${tabs.map(([k,v])=>`<button data-act="tab" data-tab="${k}" class="${state.source===k?'active':''}">${v}<small>${k==='all'?base.length:base.filter(s=>s.source===k).length}</small></button>`).join('')}</div>
@@ -161,7 +164,8 @@ function render(){
     else content+=empty('search-x','没有找到符合条件的技能','试试其他关键词或清除筛选。',textBtn('reset','清除筛选'));
   }
   const old=$('canvas',main);
-  main.innerHTML=(state.warning?`<div class="warning">${icon('triangle-alert',16)}${esc(state.warning)}</div>`:'')+content;
+  main.innerHTML=[state.warning,state.backupWarning].filter(Boolean).map(w=>
+    `<div class="warning">${icon('triangle-alert',16)}${esc(w)}</div>`).join('')+content;
   if($('canvas',main)){
     if(old)$('canvas',main).replaceWith(old);
     else paint($('canvas',main));
@@ -172,15 +176,19 @@ function go(page,group=''){
   search.value='';document.body.classList.remove('mobile-open');
   render();window.scrollTo(0,0);
 }
-async function reload(refresh=false){
+async function reload(refresh=false,announce=false){
   if(refreshPending)return;
   refreshPending=true;header();
   try{
-    const [data,backups]=await Promise.all([api('library',{refresh}),api('backups')]);
-    Object.assign(state,{rows:data.skills.map(decorate),version:data.version,path:data.path,backups,
-      warning:data.warning,synced:refresh&&!data.warning?Date.now()/1000:null});
+    // 备份目录不可读时仍展示正常技能，同时清除过期的恢复目标。
+    const [data,history]=await Promise.all([api('library',{refresh}),api('backups')
+      .then(backups=>({backups,backupWarning:''}))
+      .catch(e=>({backups:[],backupWarning:'无法读取备份列表。'+e.message}))]);
+    Object.assign(state,{rows:data.skills.map(decorate),version:data.version,path:data.path,...history,
+      warning:data.warning,syncRequested:refresh,synced:refresh&&!data.warning?Date.now()/1000:null});
     render();
-    if(refresh)notify(data.warning||'已重新读取 Codex 技能',Boolean(data.warning));
+    const warning=data.warning||state.backupWarning;
+    if(announce)notify(warning||'已重新读取 Codex 技能',Boolean(warning));
   }catch(e){
     if(!state.rows.length)main.innerHTML=empty('circle-alert','无法读取技能',e.message,textBtn('refresh','重新加载'));
     else throw e;
@@ -256,8 +264,16 @@ function editor(d=null){
     change(d?'edit':'create',values,d?'已保存正文并备份原版':'技能已创建，新会话可用',{reset:!d});
   };
 }
+function retainedNote(path){
+  if(!path)return '';
+  // 仅插入可换行位置，复制路径时不夹带空格或换行。
+  const wrapped=path.match(/.{1,16}/gu).map(esc).join('<wbr>');
+  return `<div class="hint"><strong>已保留原件</strong><br><code>$CODEX_HOME/<wbr>${wrapped}</code>
+    <p>请先关闭外部编辑器，再核对原件中是否有稍后写入的改动。保存所需内容后，可手动清理此处的原件。</p></div>`;
+}
 function backupPage(){
-  const rows=state.backups.filter(b=>[b.id,backupTypes[b.kind],when(b.created),...b.skills.flatMap(id=>[id,find(id)?.title||''])]
+  if(state.backupWarning)return empty('archive','备份列表暂不可用','请检查备份目录后重新加载。',textBtn('refresh','重新加载'));
+  const rows=state.backups.filter(b=>[b.id,b.retained,backupTypes[b.kind],when(b.created),...b.skills.flatMap(id=>[id,find(id)?.title||''])]
     .join(' ').toLowerCase().includes(state.query.toLowerCase().trim()));
   return `<div class="page-intro"><h1>备份与恢复</h1>
     <p>共 ${state.backups.length} 份校验通过的备份。选择备份中的技能，先对比差异，再恢复。</p></div>`+
@@ -265,7 +281,7 @@ function backupPage(){
       <summary><span class="badge ${b.kind==='auto'?'violet':'green'}">${icon(b.kind==='auto'?'history':'archive',21)}</span>
         <span class="backup-name"><strong>${backupTypes[b.kind]} <span>${when(b.created)}</span></strong><small>${esc(b.id)}</small></span>
         <span class="qty">${b.skills.length} 个技能</span>${icon('chevron-down')}</summary>
-      <div class="backup-skills">${b.skills.map(id=>{
+      <div class="backup-skills">${b.retained?`<div class="backup-row">${retainedNote(b.retained)}</div>`:''}${b.skills.map(id=>{
         const s=find(id);
         return `<div class="backup-row">${s?badge(s)+title(s):esc(id)}
           ${s?textBtn('compare','对比与恢复','git-compare-arrows','secondary',idAttr(id)+' '+attr('source',b.id)):'<small>未安装</small>'}</div>`;
@@ -288,7 +304,7 @@ function updateChoice(){
 }
 function versions(s){
   return [
-    ...(s.source!=='custom'&&state.version?[['release','仓库正式版 '+state.version]]:[]),
+    ...(s.source!=='custom'&&state.version?[['release',types.release+' '+state.version]]:[]),
     ...state.backups.filter(b=>b.skills.includes(s.id)).map(b=>[b.id,backupTypes[b.kind]+'  '+when(b.created)+' · '+b.id.slice(-5)])
   ];
 }
@@ -296,9 +312,9 @@ function diffPage(){
   const items=state.rows.filter(s=>versions(s).length&&byText(s)).sort((a,b)=>
     Number(b.source==='modified')-Number(a.source==='modified')||a.order-b.order);
   return `<div class="page-intro"><h1>版本对比</h1>
-    <p>对比本地技能与${state.version?'正式版 '+esc(state.version)+' 或':''}历史备份。已修改的技能优先显示。</p></div>`+
+    <p>对比本地技能与${state.version?types.release+' '+esc(state.version)+' 或':''}历史备份。已修改的技能优先显示。</p></div>`+
     (items.length?`<section class="compare-list">${items.map(s=>`<div class="backup-row">
-      ${badge(s)}${title(s)}<span class="compare-label">${s.source==='modified'?'与正式版不同':s.source==='release'?'与正式版一致':'有历史备份'}</span>
+      ${badge(s)}${title(s)}<span class="compare-label">${s.source==='modified'?'与'+types.release+'不同':s.source==='release'?'与'+types.release+'一致':'有历史备份'}</span>
       ${textBtn('compare','查看对比','git-compare-arrows','secondary',idAttr(s.id))}</div>`).join('')}</section>`:
       empty('git-compare-arrows','没有可对比的技能','本地定制技能需要先创建备份。'));
 }
@@ -314,7 +330,7 @@ async function compare(id,selected){
     <div class="compare-target"><span>当前本地</span>${icon('arrow-right',16)}<select id="version" aria-label="对比目标">
     ${options.map(([v,label])=>`<option value="${esc(v)}" ${src===v?'selected':''}>${esc(label)}</option>`).join('')}</select></div>
     <div id="diff">正在核对文件…</div>`,
-    cancel()+textBtn('confirmRestore',src==='release'?'还原正式版':'恢复此版本','rotate-ccw','primary','disabled'),'wide');
+    cancel()+textBtn('confirmRestore',src==='release'?'还原'+types.release:'恢复此版本','rotate-ccw','primary','disabled'),'wide');
   const idx=modalVersion;
   $('#version').onchange=e=>compare(id,e.target.value).catch(fail);
   const changeSet=await api('compare',{id,source:src});
@@ -322,24 +338,24 @@ async function compare(id,selected){
   activeDiff={...changeSet,source:src,label:options.find(o=>o[0]===src)[1]};
   const files=changeSet.files;
   $('[data-act=confirmRestore]',dialog).disabled=!files.length;
-  $('#diff').innerHTML=files.length?`<p class="hint">${files.length} 个文件不同。红色行将移除，绿色行将写入本地。</p>`+
+  $('#diff').innerHTML=files.length?`<p class="hint">共 ${files.length} 项差异，包含文件、目录或权限的变化。红色行将移除，绿色行将写入本地。</p>`+
     files.map((f,i)=>`<details ${i===0?'open':''}><summary>${esc(f.path)}　${({added:'新增',removed:'移除',changed:'修改'})[f.status]}</summary>
     <pre class="diff">${f.diff.split('\n').map(l=>`<span class="${l.startsWith('+')?'plus':l.startsWith('-')?'minus':''}">${esc(l)||' '}</span>`).join('')}</pre></details>`).join(''):
-    empty('circle-check','版本一致','当前技能与所选版本的文件内容完全一致。');
+    empty('circle-check','版本一致','当前技能与所选版本没有差异。');
 }
 function confirmRestore() {
   const d=activeDiff;
-  show('确认恢复技能',`<p>将使用 <b>${esc(d.label)}</b> 替换 <b>${esc(find(d.id).title)}</b> 的本地目录，涉及 ${d.files.length} 个文件。</p>
+  show('确认恢复技能',`<p>将使用 <b>${esc(d.label)}</b> 替换 <b>${esc(find(d.id).title)}</b> 的本地目录，涉及 ${d.files.length} 项变更。</p>
     <p class="hint">恢复前会自动备份当前目录。只有在确认目标内容可信后再继续。</p>`,
     textBtn('compare','返回对比','','secondary',idAttr(d.id)+' '+attr('source',d.source))+textBtn('restore','确认恢复','rotate-ccw','primary'));
 }
 function environment(){
   show('本地工作区',`<dl>
    <dt>用户技能目录</dt><dd class="mono">${esc(state.path)}</dd>
-   <dt>本地仓库基准</dt><dd>${esc(state.version)||'未找到发布标签'}</dd>
+   <dt>本地版本基准</dt><dd>${state.version?types.release+' '+esc(state.version):'未找到可用基准'}</dd>
    <dt>用户技能</dt><dd>${state.rows.length} 个，启用 ${count(s=>s.enabled===true)} 个</dd>
    <dt>最近刷新</dt><dd>${state.synced?when(state.synced):'按本地配置读取'}</dd>
-   <dt>备份</dt><dd>${state.backups.length} 份校验通过</dd></dl>
+   <dt>备份</dt><dd>${state.backupWarning?'暂不可用':state.backups.length+' 份校验通过'}</dd></dl>
    <p class="hint">仅管理当前用户目录。系统技能、插件和项目级技能不在此列表中。开关通过 Codex CLI 写入用户设置，建议在新会话中使用变更。</p>`,
    textBtn('close','完成','','primary'));
 }
@@ -348,19 +364,42 @@ function environment(){
 async function change(action,values,message,{reset=false}={}){
   if(state.busy||refreshPending)return notify('请等待当前操作完成',true);
   state.busy=true;
-  const primary=$('.dialog-foot .primary',dialog);
+  const primary=dialog.open?$('.dialog-foot .primary',dialog):null;
   const oldText=primary?.innerHTML;
   if(primary){primary.disabled=true;primary.textContent='正在处理…';}
+  const fields=dialog.querySelectorAll('#edit-form input, #edit-form textarea');
+  fields.forEach(field=>field.readOnly=true);
   if (action==='toggle') {
     document.querySelectorAll('.switch').forEach(n=>{n.disabled=true;if(n.dataset.id===values.id)n.classList.add('waiting');});
   }
   try{
     const result=await api(action,values);
-    if(action==='toggle'&&result.enabled!==values.enabled)throw new Error('回读状态异常，请刷新。');
+    if(action==='toggle'){
+      if(result.enabled!==values.enabled)throw new Error('回读状态异常，请刷新。');
+      // 开关接口已向 CLI 回读，不能再用静态配置覆盖刚确认的结果。
+      find(values.id).enabled=result.enabled;
+      state.syncRequested=true;
+      render();
+      notify(message);
+      return;
+    }
     dialog.close();modalVersion++;
     state.busy=false;
     if(reset)go('library');
-    await reload();
+    await reload(state.syncRequested);
+    if(result.retained){
+      const backup=state.backups.find(b=>b.id===result.backup);
+      // 若备份列表暂时不可用，仍把本次操作返回的原件位置交给用户。
+      if(!backup){
+        show(message,retainedNote(result.retained),textBtn('close','知道了','','primary'));
+        return;
+      }
+      if(!backup.retained){
+        backup.retained=result.retained;
+        if(state.page==='backups')render();
+      }
+      message+='。原件位置见「备份与恢复」。';
+    }
     if(reset) {
       state.query=values.id;search.value=values.id;render();
     }
@@ -370,6 +409,7 @@ async function change(action,values,message,{reset=false}={}){
     fail(e);
   }finally{
     state.busy=false;
+    fields.forEach(field=>field.readOnly=false);
     document.querySelectorAll('.switch').forEach(n=>{n.disabled=false;n.classList.remove('waiting');});
   }
 }
@@ -384,7 +424,7 @@ async function act(el){
     case 'home':go('library');break;
     case 'reset':go(state.page,state.group);break;
     case 'environment':environment();break;
-    case 'refresh':await reload(true);break;
+    case 'refresh':await reload(true,true);break;
     case 'tab':state.source=el.dataset.tab;render();break;
     case 'filter':pop(el,Object.entries(statuses).map(([k,v])=>opt('set-filter',v,{all:'layers',on:'circle-check',off:'circle-pause',issues:'triangle-alert'}[k],attr('key',k),state.status===k)).join(''));break;
     case 'set-filter':state.status=el.dataset.key;render();break;

@@ -8,9 +8,11 @@ from pathlib import Path
 import yaml
 
 if __package__:
-    from .skill_store import SkillError, _name, _safe_io, _snapshot
+    from .skill_metadata import load_frontmatter
+    from .skill_store import FILE_LIMIT, SkillError, _exchange_paths, _name, _read, _safe_io, _snapshot
 else:
-    from skill_store import SkillError, _name, _safe_io, _snapshot
+    from skill_metadata import load_frontmatter
+    from skill_store import FILE_LIMIT, SkillError, _exchange_paths, _name, _read, _safe_io, _snapshot
 
 
 _ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -71,6 +73,49 @@ def create_skill(store, skill_id: str, title: str, description: str, body: str) 
     return {"id": skill_id}
 
 
+def _exchange(fd, slot):
+    _exchange_paths(fd, "SKILL.md", slot)
+
+
+def _matches(actual, expected):
+    return os.path.samestat(actual, expected) and (actual.st_mode & 0o777) == (expected.st_mode & 0o777)
+
+
+def _verify_entry(folder, fd, expected, content):
+    actual, entry = _read(fd, "SKILL.md", FILE_LIMIT)
+    if (actual != content or not _matches(entry, expected)
+            or not _matches((folder / "SKILL.md").lstat(), expected)
+            or not os.path.samestat(folder.lstat(), os.fstat(fd))):
+        raise SkillError(_CONFLICT)
+
+
+def _verify_exchange(folder, fd, previous, original, staged, raw, content):
+    try:
+        displaced, old = _read(None, previous, FILE_LIMIT)
+        _verify_entry(folder, fd, staged, content)
+        replaced = not os.path.samestat(old, original)
+        if replaced:
+            # 检查后、交换前有其他编辑器替换了入口。仅在当前仍是刚写入的版本时交换回来。
+            _exchange(fd, previous)
+            _verify_entry(folder, fd, old, displaced)
+            returned, info = _read(None, previous, FILE_LIMIT)
+            if returned != content or not _matches(info, staged):
+                raise SkillError(_CONFLICT)
+        else:
+            # 外部程序可能仍握有旧文件句柄。检测到延迟写入就保留双方内容。
+            after = previous.lstat()
+            if (displaced != raw or not _matches(old, original) or not _matches(after, old)
+                    or after.st_size != old.st_size or after.st_ctime_ns != old.st_ctime_ns):
+                raise SkillError(_CONFLICT)
+    except (OSError, SkillError):
+        (previous.parent / "proposed").write_bytes(content)
+        raise SkillError(f"保存时目录、入口或权限已变化，已保留 skills/{previous.parent.name}/"
+                         " 中的 previous 和 proposed，请人工核对。") from None
+    if replaced:
+        # 短暂作为入口的文件也可能被其他进程打开，回滚后仍保留该文件。
+        raise SkillError(f"{_CONFLICT} 已保留 skills/{previous.parent.name}/previous。")
+
+
 @_safe_io
 def edit_skill(store, skill_id: str, revision: str, body: str) -> dict:
     body = _body(body)
@@ -83,7 +128,7 @@ def edit_skill(store, skill_id: str, revision: str, body: str) -> dict:
     if not header:
         raise SkillError("技能文件头不完整，请先在本机修复。")
     try:
-        meta = yaml.safe_load(header[1])
+        meta = load_frontmatter(header[1])
         original = raw[header.end():].decode("utf-8")
     except (UnicodeError, ValueError, yaml.YAMLError, RecursionError):
         raise SkillError("技能文件头或编码无效，请先在本机修复。") from None
@@ -96,21 +141,42 @@ def edit_skill(store, skill_id: str, revision: str, body: str) -> dict:
     newline = "\r\n" if b"\r\n" in header[0] else "\n"
     prefix = header[0] if header[0].endswith(b"\n") else header[0] + newline.encode()
     content = prefix + (newline + body.replace("\n", newline) + newline).encode()
+    tree.check_replacement("SKILL.md", content)
     backup = store._save({skill_id: tree}, "auto")
 
-    with tempfile.TemporaryDirectory(dir=folder.parent, prefix=".editing-") as tmp:
-        pending = Path(tmp) / "SKILL.md"
-        with pending.open("xb") as output:
-            os.fchmod(output.fileno(), tree.modes["SKILL.md"] & 0o777)
+    work = folder.parent / f".editing-{backup['id']}"
+    work.mkdir(mode=0o700)
+    previous = work / "previous"
+    staged = None
+    exchanged = False
+    try:
+        # 交换前是待保存的文件，交换后原入口留在同一路径，独立于校验过的备份。
+        with previous.open("xb") as output:
+            staged = os.fstat(output.fileno())
+            os.fchmod(output.fileno(), tree.modes["SKILL.md"])
             output.write(content)
             output.flush()
             os.fsync(output.fileno())
+            staged = os.fstat(output.fileno())
         # 编辑期间外部工具可能更新目录。再次核对整个目录并绑定目标目录句柄。
         fd = os.open(folder, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
         try:
-            if _snapshot(folder).revision != revision or not os.path.samestat(folder.lstat(), os.fstat(fd)):
+            if _snapshot(folder).revision != revision:
                 raise SkillError(_CONFLICT)
-            os.replace(pending, "SKILL.md", dst_dir_fd=fd)
+            current, original = _read(fd, "SKILL.md", FILE_LIMIT)
+            if (current != raw or (original.st_mode & 0o777) != tree.modes["SKILL.md"]
+                    or not os.path.samestat(folder.lstat(), os.fstat(fd))):
+                raise SkillError(_CONFLICT)
+            _exchange(fd, previous)
+            exchanged = True
+            _verify_exchange(folder, fd, previous, original, staged, raw, content)
         finally:
             os.close(fd)
-    return {"id": skill_id, "backup": backup["id"]}
+    finally:
+        # 只清理尚未安装的本次暂存文件。系统调用返回前后发生异常时也不得删掉换出的原件。
+        if (not exchanged and staged is not None and os.path.lexists(previous)
+                and os.path.samestat(previous.lstat(), staged)):
+            previous.unlink()
+        if not os.path.lexists(previous):
+            work.rmdir()
+    return {"id": skill_id, "backup": backup["id"], "retained": f"skills/{work.name}/previous"}

@@ -1,13 +1,35 @@
 """用本地临时 Git 仓库验证同步命令和授权表，禁止网络协议。"""
 
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Mapping
 from pathlib import Path
 
 
 SYNC = Path(__file__).resolve().parents[1] / "skills/remote-branch-sync/SKILL.md"
+
+
+def isolated_git_env(root: Path, source: Mapping[str, str]) -> dict[str, str]:
+    env = {k: v for k, v in source.items() if not k.startswith("GIT_")}
+    env.update(
+        XDG_CONFIG_HOME=str(root),
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_ALLOW_PROTOCOL="file",
+        GIT_TEMPLATE_DIR=str(root / "empty-template"),
+    )
+    # 某些 Git 启动脚本按 HOME 定位程序。切换 HOME 前先找出真实命令及同版本的传输工具。
+    core = subprocess.check_output(
+        ["git", "--exec-path"], cwd=root, env=env, text=True, timeout=15
+    ).strip()
+    if Path(core).is_absolute() and Path(core).is_dir():
+        env["GIT_EXEC_PATH"] = core
+        env["PATH"] = core + os.pathsep + env.get("PATH", os.defpath)
+    env["HOME"] = str(root)
+    return env
 
 
 class BranchSyncGitTests(unittest.TestCase):
@@ -18,15 +40,7 @@ class BranchSyncGitTests(unittest.TestCase):
         self.repo = self.root / "local"
         self.repo.mkdir()
         # 隔离调用方的 Git 路径、配置、钩子和身份，只允许本地文件传输。
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        self.env.update(
-            HOME=str(self.root),
-            XDG_CONFIG_HOME=str(self.root),
-            GIT_CONFIG_NOSYSTEM="1",
-            GIT_CONFIG_GLOBAL=os.devnull,
-            GIT_ALLOW_PROTOCOL="file",
-            GIT_TEMPLATE_DIR=str(self.root / "empty-template"),
-        )
+        self.env = isolated_git_env(self.root, os.environ)
         (self.root / "empty-template").mkdir()
         self.git("init", "-b", "main")
         self.git("config", "user.name", "Sync Test")
@@ -54,6 +68,28 @@ class BranchSyncGitTests(unittest.TestCase):
         target = self.git("rev-parse", "HEAD")
         self.git("switch", "main")
         return target
+
+    @unittest.skipUnless(os.name == "posix", "模拟依赖 HOME 的 POSIX 启动脚本")
+    def test_git_wrapper_is_resolved_before_home_is_isolated(self) -> None:
+        home = self.root / "launcher-home"
+        home.mkdir()
+        wrapper = home / "git"
+        wrapper.write_text(
+            '#!/bin/sh\ntest -f "$HOME/exec-path" || exit 126\ncat "$HOME/exec-path"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        core = home / "libexec"
+        core.mkdir()
+        (core / "git").symlink_to(shutil.which("git", path=self.env["PATH"]))
+        (home / "exec-path").write_text(str(core), encoding="utf-8")
+        source = dict(os.environ, HOME=str(home), PATH=str(home) + os.pathsep + os.environ["PATH"])
+        source.update(GIT_DIR="/unused", GIT_EXEC_PATH="/unused", GIT_ALLOW_PROTOCOL="https")
+        self.env = isolated_git_env(self.root, source)
+        self.assertEqual(self.env["HOME"], str(self.root))
+        self.assertNotIn("GIT_DIR", self.env)
+        self.assertEqual(self.env["GIT_ALLOW_PROTOCOL"], "file")
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
 
     def test_ignored_file_blocks_fast_forward_without_data_loss(self) -> None:
         target = self.incoming(".env")
@@ -114,6 +150,21 @@ class BranchSyncGitTests(unittest.TestCase):
         )
         self.assertEqual(self.git("ls-remote", "--refs", organization), f"{upstream}\trefs/heads/main")
         self.assertEqual(self.git("rev-parse", "main"), upstream)
+
+    def test_tag_fetch_keeps_conflicting_annotated_tag_on_the_same_commit(self) -> None:
+        # 两个附注对象指向同一提交，不能只比较剥离后的 SHA。
+        remote = str(self.root / "organization.git")
+        self.git("init", "--bare", "-b", "main", remote)
+        self.git("push", remote, "main")
+        self.git("--git-dir", remote, "-c", "user.name=Org", "-c", "user.email=org@example.invalid",
+                 "tag", "-a", "v1.0.0", "-m", "组织标签", self.base)
+        self.git("tag", "-a", "v1.0.0", "-m", "不同的本地附注", self.base)
+        ref = "refs/tags/v1.0.0"
+        original = self.git("rev-parse", ref)
+        self.assertNotEqual(original, self.git("--git-dir", remote, "rev-parse", ref))
+        self.assertEqual(self.git("rev-parse", ref + "^{}"), self.git("--git-dir", remote, "rev-parse", ref + "^{}"))
+        self.git("fetch", "--no-tags", remote, "refs/tags/*:refs/tags/*", expect_failure=True)
+        self.assertEqual(self.git("rev-parse", ref), original)
 
     def test_merge_sync_uses_the_authorized_develop_branch_instead_of_origin_main(self) -> None:
         # 两个远端的 main 都停在旧基线，只有目标仓库的 develop 包含合并结果。

@@ -66,6 +66,21 @@ class ReconcileTests(unittest.TestCase):
         result = self.run_case(HEADER, HEADER + '"a,b",POINT,0,posted\n', 1)
         self.assertEqual(result["keys"]["right_only"], 1)
 
+    def test_input_order_is_independent_of_difference_classification(self) -> None:
+        left = HEADER + "A,POINT,1,posted\nB,POINT,2,posted\nC,POINT,3,posted\nC,POINT,4,posted\n"
+        right = HEADER + "D,POINT,5,posted\nA,POINT,6,posted\nE,POINT,7,posted\nE,POINT,8,posted\n"
+        differences = self.run_case(left, right, 1)["differences"]
+        self.assertEqual(
+            [(d["kind"], d["left_lines"], d["right_lines"]) for d in differences],
+            [
+                ("mismatch", [2], [3]),
+                ("left_only", [3], []),
+                ("duplicate", [4, 5], []),
+                ("right_only", [], [2]),
+                ("duplicate", [], [4, 5]),
+            ],
+        )
+
     def test_reject_ambiguous_input(self) -> None:
         for value in (
             "",
