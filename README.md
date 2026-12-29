@@ -117,7 +117,7 @@ python3 -m pip check
 python3 -I -B tools/check_project.py
 ```
 
-检查会核对技能入口、界面、文档和索引，依次运行两组 Python 回归测试和前端测试。Git 传输测试使用临时仓库，发布测试模拟远端响应。PR 最后会从合并候选试打包、验证 ZIP 和 SHA256SUMS，不上传发布附件。
+检查会核对技能入口、界面、文档和索引，依次运行项目、控制台和 S3 制品传输的 Python 回归测试，再运行前端测试。Git 传输测试使用临时仓库，发布和制品传输测试模拟远端响应，无需连接真实 S3。PR 最后会从合并候选试打包，验证 ZIP 和 SHA256SUMS，不上传发布附件。
 
 本地试打包可运行 `python3 -I tools/package_release.py HEAD /path/to/empty-output`。脚本从指定提交读取版本和文件，ZIP 内包含控制台、技能、许可证以及标明提交、文件摘要和权限的 RELEASE.json。GitHub 自动生成的源码归档不包含这份发行清单。
 
