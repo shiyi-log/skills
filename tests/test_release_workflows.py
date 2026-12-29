@@ -42,15 +42,16 @@ class WorkflowTests(unittest.TestCase):
             'python -I tools/package_release.py "$COMMIT" "$RUNNER_TEMP/release"',
         ])
 
-    def test_pr_and_release_run_same_checks_without_write_tokens(self):
+    def test_pr_and_release_run_same_checks_without_repository_write_access(self):
         pr = workflow("pr-ci")
         release = workflow("release")
         self.assertEqual(set(pr["on"]), {"pull_request", "merge_group"})
         self.assertEqual(pr["jobs"]["checks"]["name"], "Project PR CI")
         self.assertEqual(pr["permissions"], {"contents": "read"})
         self.assertNotIn("secrets.", json.dumps(pr))
+        self.assertNotIn("permissions", pr["jobs"]["checks"])
+        self.assertEqual(release["jobs"]["prepare"]["permissions"], {"contents": "read", "id-token": "write"})
         for job in [pr["jobs"]["checks"], release["jobs"]["prepare"]]:
-            self.assertNotIn("permissions", job)
             self.assertIn("./.github/actions/check-project", [s.get("uses") for s in job["steps"]])
         composite = (ROOT / ".github/actions/check-project/action.yml").read_text()
         self.assertIn("tools/check_project.py", composite)
@@ -73,7 +74,7 @@ class WorkflowTests(unittest.TestCase):
                     if step.get("uses", "").startswith("actions/checkout"):
                         self.assertEqual(step["with"]["persist-credentials"], "false")
         jobs = release["jobs"]
-        self.assertEqual(jobs["publish"]["permissions"], {"contents": "write"})
+        self.assertEqual(jobs["publish"]["permissions"], {"contents": "write", "id-token": "write"})
         self.assertEqual(jobs["publish"]["needs"], "prepare")
         self.assertIn("needs.prepare.outputs.artifact", json.dumps(jobs["publish"]))
         self.assertEqual(jobs["mirror"]["needs"], ["prepare", "publish"])
@@ -84,6 +85,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("concurrency", jobs["publish"])
         self.assertNotEqual(sync["jobs"]["mirror"]["concurrency"]["group"], release["concurrency"]["group"])
         self.assertEqual(sync["jobs"]["mirror"]["concurrency"]["queue"], "max")
+
+    def test_publish_downloads_only_the_prepared_s3_object(self):
+        jobs = workflow("release")["jobs"]
+        prepare = jobs["prepare"]
+        upload = next(step for step in prepare["steps"] if step.get("id") == "archive")
+        self.assertEqual(upload["uses"], "./.github/actions/s3-artifact")
+        self.assertEqual(upload["with"]["operation"], "upload")
+        self.assertEqual(upload["with"]["retention-days"], "30")
+        self.assertEqual(prepare["outputs"]["artifact"], "${{ steps.archive.outputs.artifact-id }}")
+        download, = [step for step in jobs["publish"]["steps"] if step.get("uses") == upload["uses"]]
+        self.assertEqual(download["with"]["operation"], "download")
+        self.assertEqual(download["with"]["artifact-ids"], "${{ needs.prepare.outputs.artifact }}")
+        self.assertEqual(download["with"]["path"], upload["with"]["path"])
 
     def test_mirror_checks_both_manual_and_release_inputs_with_a_bounded_wait(self):
         sync = workflow("sync-main")
