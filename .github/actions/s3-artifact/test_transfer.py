@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 import transfer
@@ -64,10 +64,55 @@ class Transfer(unittest.TestCase):
         self.send()
         key = self.prefix + "1/app.zip"
         self.assertEqual(self.store.objects[key][1]["Tagging"], "retention=7")
-        os.environ.update(GITHUB_RUN_ATTEMPT="2", ARTIFACT_NAME="", ARTIFACT_ID=key)
-        self.receive()
+        os.environ["GITHUB_RUN_ATTEMPT"] = "2"
+        (self.source / "file").write_bytes(b"newer")
+        self.send()
+        os.environ.update(ARTIFACT_NAME="", ARTIFACT_ID=key)
+        with patch.object(self.store, "get_paginator", side_effect=AssertionError("ListBucket denied")):
+            self.receive()
         self.assertEqual((self.dest / "file").read_bytes(), b"ok")
         self.assertFalse((self.dest / ".hidden").exists())
+
+    def test_invalid_exact_keys_rejected_before_storage_access(self):
+        self.store = Mock(spec=Store, wraps=self.store)
+        os.environ.update(GITHUB_RUN_ATTEMPT="2", ARTIFACT_NAME="")
+        for key in ("v1/11/123/1/app.zip", "v1/42/124/1/app.zip", self.prefix + "3/app.zip",
+                    self.prefix + "0/app.zip", self.prefix + "1/sub/app.zip", self.prefix + "1/app"):
+            with self.subTest(key=key):
+                os.environ["ARTIFACT_ID"] = key
+                with self.assertRaises(FileNotFoundError):
+                    self.receive()
+                self.assertEqual(self.store.mock_calls, [])
+
+    def test_missing_exact_key_does_not_fall_back_to_another_attempt(self):
+        (self.source / "file").write_bytes(b"other attempt")
+        os.environ["GITHUB_RUN_ATTEMPT"] = "2"
+        self.send()
+        key = self.prefix + "1/app.zip"
+        os.environ["ARTIFACT_ID"] = key
+        with patch.object(self.store, "get_paginator", side_effect=AssertionError("ListBucket denied")), \
+                patch.object(self.store, "head_object", side_effect=FileNotFoundError) as head:
+            with self.assertRaises(FileNotFoundError):
+                self.receive()
+            head.assert_called_once_with(Bucket="bucket", Key=key)
+        self.assertFalse(self.dest.exists())
+
+    def test_upload_excludes_only_its_own_archive(self):
+        work = self.source / "work"
+        work.mkdir()
+        (self.source / "artifact.zip").write_bytes(b"original")
+        write = zipfile.ZipFile.write
+
+        def guarded_write(archive, path, *args, **kwargs):
+            # Fail before a regression can start copying the growing ZIP into itself.
+            self.assertFalse(Path(path).samefile(archive.filename))
+            return write(archive, path, *args, **kwargs)
+
+        with patch.object(zipfile.ZipFile, "write", guarded_write):
+            transfer.upload(self.store, "bucket", self.prefix, work)
+        with zipfile.ZipFile(work / "artifact.zip") as archive:
+            self.assertEqual(archive.namelist(), ["artifact.zip"])
+            self.assertEqual(archive.read("artifact.zip"), b"original")
 
     def test_scope_and_retry(self):
         objects = ["v1/11/123/1/app.zip", "v1/42/124/1/app.zip",
@@ -127,7 +172,6 @@ class Transfer(unittest.TestCase):
                 self.send()
 
     def test_both_writes_are_conditional(self):
-        from unittest.mock import Mock
         client = Mock()
         transfer.protect_writes(client)
         operations = set()

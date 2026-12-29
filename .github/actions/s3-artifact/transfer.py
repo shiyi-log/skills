@@ -84,6 +84,8 @@ def upload(s3, bucket, prefix, tmp):
     method = zipfile.ZIP_DEFLATED if level else zipfile.ZIP_STORED
     with zipfile.ZipFile(archive, "w", method, compresslevel=level) as z:
         for f, relative in files(env["ARTIFACT_PATH"]):
+            if f.samefile(archive):
+                continue
             z.write(f, relative)
         if not z.namelist():
             policy = env["ARTIFACT_MISSING"]
@@ -151,7 +153,9 @@ def download(s3, bucket, prefix, tmp):
     pattern = env["ARTIFACT_PATTERN"]
     if not name and not pattern and not exact:
         raise ValueError("An artifact name, key or explicit pattern is required")
-    objects = select(keys(s3, bucket, prefix), prefix, int(env["GITHUB_RUN_ATTEMPT"]), name, pattern, exact)
+    # Validate an exact key against the same run/attempt rules without listing the bucket.
+    candidates = (exact,) if exact else keys(s3, bucket, prefix)
+    objects = select(candidates, prefix, int(env["GITHUB_RUN_ATTEMPT"]), name, pattern, exact)
     dest = Path(env["ARTIFACT_PATH"])
     if dest.is_symlink():
         raise ValueError("Refusing symlink destination")
