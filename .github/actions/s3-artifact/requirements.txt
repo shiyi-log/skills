@@ -14,6 +14,8 @@ jmespath==1.1.0 \
     # via
     #   boto3
     #   botocore
+# This wheel declares tzdata as its only dependency. PR CI verifies the full
+# hash-locked install and imports with system site-packages disabled.
 python-dateutil==4.0.0 \
     --hash=sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c \
     --hash=sha256:d7295ff14fdc0f92f662100bfb6c551d160ca090f2939f1ec5b9794265c03f06

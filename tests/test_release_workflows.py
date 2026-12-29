@@ -57,6 +57,21 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("tools/check_project.py", composite)
         self.assertNotIn("secrets.", composite)
 
+    def test_pr_checks_the_release_transfer_lock_without_aws(self):
+        actions = ROOT / ".github/actions"
+        checks = yaml.load((actions / "check-project/action.yml").read_text(), Loader=yaml.BaseLoader)
+        release = yaml.load((actions / "s3-artifact/action.yml").read_text(), Loader=yaml.BaseLoader)
+        probe, = [s for s in checks["runs"]["steps"] if "s3-artifact/requirements.txt" in s.get("run", "")]
+        installer, = [s for s in release["runs"]["steps"] if s.get("id") == "deps"]
+        self.assertEqual(probe["if"], "github.event_name == 'pull_request' || github.event_name == 'merge_group'")
+        for step in (probe, installer):
+            for option in ("--isolated", "--only-binary=:all:", "--require-hashes", "--target"):
+                self.assertIn(option, step["run"])
+            self.assertNotIn("--no-deps", step["run"])
+        self.assertIn("python -I -S", probe["run"])
+        self.assertIn("import boto3", probe["run"])
+        self.assertNotIn("AWS_", probe["run"])
+
     def test_writes_only_from_main_and_mirror_is_invoked_explicitly(self):
         release, sync = workflow("release"), workflow("sync-main")
         self.assertEqual(set(release["on"]), {"workflow_dispatch"})
