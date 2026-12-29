@@ -41,6 +41,7 @@ jobs:
     outputs:
       build: ${{ steps.plan.outputs.build }}
       artifact: ${{ steps.archive.outputs.artifact-id }}
+      artifact_sha256: ${{ steps.archive.outputs.artifact-sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,6 +101,7 @@ jobs:
           region: ${{ vars.S3_ARTIFACT_REGION }}
           role-arn: ${{ vars.S3_ARTIFACT_ROLE_ARN }}
           artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          expected-sha256: ${{ needs.prepare.outputs.artifact_sha256 }}
           path: ${{ runner.temp }}/release/
           merge-multiple: true
       - name: 校验原件、打标、上传草稿并发布

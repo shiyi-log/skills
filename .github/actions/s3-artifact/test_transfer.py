@@ -1,4 +1,5 @@
 """Offline checks. Run python -m unittest discover -s .github/actions/s3-artifact."""
+import hashlib
 import os
 from pathlib import Path
 import tempfile
@@ -46,7 +47,7 @@ class Transfer(unittest.TestCase):
                              GITHUB_SHA="a" * 40, GITHUB_RUN_ATTEMPT="1",
                              ARTIFACT_DAYS="7", ARTIFACT_LEVEL="0", ARTIFACT_MISSING="error",
                              ARTIFACT_NAME="app", ARTIFACT_MERGE="false",
-                             ARTIFACT_PATTERN="", ARTIFACT_ID="",
+                             ARTIFACT_PATTERN="", ARTIFACT_ID="", ARTIFACT_SHA256="",
                              ARTIFACT_PATH=str(self.source))
         context.start()
         self.addCleanup(context.stop)
@@ -58,24 +59,63 @@ class Transfer(unittest.TestCase):
         os.environ["ARTIFACT_PATH"] = str(self.dest)
         transfer.download(self.store, "bucket", self.prefix, self.folder)
 
+    def prepared(self):
+        lines = (self.folder / "outputs").read_text().splitlines()
+        output = dict(line.split("=", 1) for line in lines)
+        return output["artifact-id"], output["artifact-sha256"]
+
     def test_exact_retry_and_retention(self):
         (self.source / "file").write_bytes(b"ok")
         (self.source / ".hidden").write_bytes(b"ignore")
         self.send()
-        key = self.prefix + "1/app.zip"
+        key, sha = self.prepared()
+        self.assertEqual(key, self.prefix + "1/app.zip")
+        self.assertEqual(sha, hashlib.sha256(self.store.objects[key][0]).hexdigest())
         self.assertEqual(self.store.objects[key][1]["Tagging"], "retention=7")
         os.environ["GITHUB_RUN_ATTEMPT"] = "2"
         (self.source / "file").write_bytes(b"newer")
         self.send()
-        os.environ.update(ARTIFACT_NAME="", ARTIFACT_ID=key)
+        os.environ.update(ARTIFACT_NAME="", ARTIFACT_ID=key, ARTIFACT_SHA256=sha)
         with patch.object(self.store, "get_paginator", side_effect=AssertionError("ListBucket denied")):
             self.receive()
         self.assertEqual((self.dest / "file").read_bytes(), b"ok")
         self.assertFalse((self.dest / ".hidden").exists())
 
+    def test_replaced_object_and_metadata_cannot_replace_prepared_digest(self):
+        (self.source / "file").write_bytes(b"original")
+        self.send()
+        key = self.prefix + "1/app.zip"
+        original, info = self.store.objects[key]
+        sha = hashlib.sha256(original).hexdigest()
+        os.environ["GITHUB_RUN_ATTEMPT"] = "2"
+        (self.source / "file").write_bytes(b"replacement")
+        self.send()
+        other, other_info = self.store.objects[self.prefix + "2/app.zip"]
+        self.assertEqual(info["Metadata"]["revision"], other_info["Metadata"]["revision"])
+        self.assertNotEqual(sha, other_info["Metadata"]["sha256"])
+        os.environ.update(ARTIFACT_NAME="", ARTIFACT_ID=key, ARTIFACT_SHA256=sha)
+        for metadata in (other_info, info):
+            with self.subTest(metadata=metadata["Metadata"]["sha256"]):
+                self.store.objects[key] = (other, metadata)
+                with patch.object(transfer, "extract") as extract:
+                    with self.assertRaisesRegex(ValueError, "checksum"):
+                        self.receive()
+                    extract.assert_not_called()
+                self.assertFalse(self.dest.exists())
+
+    def test_exact_key_and_prepared_digest_must_be_paired_before_storage_access(self):
+        self.store = Mock(spec=Store, wraps=self.store)
+        key = self.prefix + "1/app.zip"
+        for exact, sha in ((key, ""), (key, "a" * 63), (key, "z" * 64), ("", "a" * 64)):
+            with self.subTest(exact=exact, sha=sha):
+                os.environ.update(ARTIFACT_ID=exact, ARTIFACT_SHA256=sha)
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    self.receive()
+                self.assertEqual(self.store.mock_calls, [])
+
     def test_invalid_exact_keys_rejected_before_storage_access(self):
         self.store = Mock(spec=Store, wraps=self.store)
-        os.environ.update(GITHUB_RUN_ATTEMPT="2", ARTIFACT_NAME="")
+        os.environ.update(GITHUB_RUN_ATTEMPT="2", ARTIFACT_NAME="", ARTIFACT_SHA256="b" * 64)
         for key in ("v1/11/123/1/app.zip", "v1/42/124/1/app.zip", self.prefix + "3/app.zip",
                     self.prefix + "0/app.zip", self.prefix + "1/sub/app.zip", self.prefix + "1/app"):
             with self.subTest(key=key):
@@ -89,7 +129,7 @@ class Transfer(unittest.TestCase):
         os.environ["GITHUB_RUN_ATTEMPT"] = "2"
         self.send()
         key = self.prefix + "1/app.zip"
-        os.environ["ARTIFACT_ID"] = key
+        os.environ.update(ARTIFACT_ID=key, ARTIFACT_SHA256="b" * 64)
         with patch.object(self.store, "get_paginator", side_effect=AssertionError("ListBucket denied")), \
                 patch.object(self.store, "head_object", side_effect=FileNotFoundError) as head:
             with self.assertRaises(FileNotFoundError):

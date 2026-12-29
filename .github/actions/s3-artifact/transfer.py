@@ -102,6 +102,7 @@ def upload(s3, bucket, prefix, tmp):
     })
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
         print("artifact-id=" + key, file=out)
+        print("artifact-sha256=" + sha, file=out)
     print(f"Uploaded {key} (sha256 {sha})")
 
 
@@ -151,6 +152,9 @@ def extract(archive, root, written):
 def download(s3, bucket, prefix, tmp):
     name, exact = env["ARTIFACT_NAME"], env["ARTIFACT_ID"]
     pattern = env["ARTIFACT_PATTERN"]
+    expected = env.get("ARTIFACT_SHA256", "")
+    if bool(exact) != bool(expected) or (expected and not re.fullmatch(r"[a-f0-9]{64}", expected)):
+        raise ValueError("An exact object key requires its producer's SHA-256 and vice versa")
     if not name and not pattern and not exact:
         raise ValueError("An artifact name, key or explicit pattern is required")
     # Validate an exact key against the same run/attempt rules without listing the bucket.
@@ -168,8 +172,10 @@ def download(s3, bucket, prefix, tmp):
             raise ValueError("Missing or invalid SHA-256 metadata")
         if info.get("revision") != env["GITHUB_SHA"]:
             raise ValueError("Artifact revision mismatch")
+        if expected and info["sha256"] != expected:
+            raise ValueError("Metadata differs from the prepared artifact checksum")
         s3.download_file(bucket, key, str(archive))
-        if digest(archive) != info.get("sha256"):
+        if digest(archive) != (expected or info["sha256"]):
             raise ValueError("Artifact checksum mismatch")
         extract(archive, dest if flat else dest / label, written)
         print("Verified " + key)

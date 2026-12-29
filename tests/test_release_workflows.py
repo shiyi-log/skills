@@ -109,9 +109,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(upload["with"]["operation"], "upload")
         self.assertEqual(upload["with"]["retention-days"], "30")
         self.assertEqual(prepare["outputs"]["artifact"], "${{ steps.archive.outputs.artifact-id }}")
+        self.assertEqual(prepare["outputs"]["artifact_sha256"], "${{ steps.archive.outputs.artifact-sha256 }}")
         download, = [step for step in jobs["publish"]["steps"] if step.get("uses") == upload["uses"]]
         self.assertEqual(download["with"]["operation"], "download")
         self.assertEqual(download["with"]["artifact-ids"], "${{ needs.prepare.outputs.artifact }}")
+        self.assertEqual(download["with"]["expected-sha256"], "${{ needs.prepare.outputs.artifact_sha256 }}")
+        action = yaml.load((ROOT / ".github/actions/s3-artifact/action.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(action["outputs"]["artifact-sha256"]["value"], "${{ steps.transfer.outputs.artifact-sha256 }}")
+        transfer, = [step for step in action["runs"]["steps"] if step.get("id") == "transfer"]
+        self.assertEqual(transfer["env"]["ARTIFACT_SHA256"], "${{ inputs.expected-sha256 }}")
         self.assertEqual(download["with"]["path"], upload["with"]["path"])
 
     def test_mirror_checks_both_manual_and_release_inputs_with_a_bounded_wait(self):
