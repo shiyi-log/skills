@@ -1,10 +1,16 @@
 # 中文开发技能集
 
-`v0.5.1` 收录了 28 个可按目录安装的 Codex 技能，覆盖项目建设、代码审查、业务核对、版本发布和日常运维。随包提供的本地技能管理控制台支持检索、启停、编辑、版本对比、备份和恢复。每个目录都有一份 `SKILL.md`，可以先读流程，再选择要安装的技能。
+`v0.5.2` 收录了 28 个可按目录安装的 Codex 技能，覆盖项目建设、代码审查、业务核对、版本发布和日常运维。随包提供的本地技能管理控制台支持检索、启停、编辑、版本对比、备份和恢复。每个目录都有一份 `SKILL.md`，可以先读流程，再选择要安装的技能。
+
+## 本版更新
+
+- 控制台在保存和恢复前核对本地改动，遇到冲突时提示重新载入或检查备份。
+- 版本对比包含空目录和文件权限。新备份校验目录结构、权限和文件内容，旧备份仍按原清单核验。
+- 技能开关按配置顺序判断状态，保留按路径启用的例外。发布检查会提示无法随包迁移的本机绝对路径。
 
 ## 本地技能管理控制台
 
-从 [v0.5.1 正式版](https://github.com/shiyi-log/skills/releases/tag/v0.5.1) 下载 `skills-v0.5.1.zip` 和 `SHA256SUMS`。在下载目录执行 `shasum -a 256 -c SHA256SUMS`（Linux 可使用 `sha256sum -c SHA256SUMS`），校验通过后完整解压。请保留 `RELEASE.json`、`skills/` 和 `console/` 的相对位置。
+从 [v0.5.2 正式版](https://github.com/shiyi-log/skills/releases/tag/v0.5.2) 下载 `skills-v0.5.2.zip` 和 `SHA256SUMS`。在下载目录执行 `shasum -a 256 -c SHA256SUMS`（Linux 可使用 `sha256sum -c SHA256SUMS`），校验通过后完整解压。请保留 `RELEASE.json`、`skills/` 和 `console/` 的相对位置。
 
 - **macOS**　安装 Python 3.12 或 uv 后，双击根目录的 [启动技能控制台.command](启动技能控制台.command)。首次安装依赖可能需要联网。
 - **手动启动**　参见[控制台说明](console/README.md)。默认地址为 [127.0.0.1:8428](http://127.0.0.1:8428/)，只允许本机访问。
@@ -12,13 +18,13 @@
 
 ## 安装技能
 
-从 [Releases](https://github.com/shiyi-log/skills/releases) 下载并解压 `skills-v0.5.1.zip`，从解压后的 `skills-v0.5.1/skills/` 目录中选择需要的技能，将各自的完整目录复制到 `$CODEX_HOME/skills/`（默认 `~/.codex/skills/`）。如有同名目录，先比较内容并保留本地修改。
+从 [Releases](https://github.com/shiyi-log/skills/releases) 下载并解压 `skills-v0.5.2.zip`，从解压后的 `skills-v0.5.2/skills/` 目录中选择需要的技能，将各自的完整目录复制到 `$CODEX_HOME/skills/`（默认 `~/.codex/skills/`）。如有同名目录，先比较内容并保留本地修改。
 
 如果使用 Codex 自带的技能安装器，可以在 macOS 或 Linux 终端执行下面的命令。把 `--path` 后的目录换成需要安装的技能，也可以一次列出多个目录。
 
 ```sh
 python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/install-skill-from-github.py" \
-  --repo shiyi-log/skills --ref v0.5.1 --path skills/project-review
+  --repo shiyi-log/skills --ref v0.5.2 --path skills/project-review
 ```
 
 在新的 Codex 会话中打开待审查的仓库，输入下面的请求。
@@ -31,7 +37,7 @@ python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/inst
 
 ```sh
 python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/install-skill-from-github.py" \
-  --repo shiyi-log/skills --ref v0.5.1 \
+  --repo shiyi-log/skills --ref v0.5.2 \
   --path skills/implement-and-commit skills/pr-to-release skills/pr-merge skills/remote-branch-sync
 ```
 
@@ -41,7 +47,7 @@ python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/inst
 - 从提交、推送到合并发布时使用 `$pr-to-release`。采用 V2.0 时，每次组织 main 更新即快进个人 main，不等待发版。发布成功后再复制原始标签、发布说明和附件。其他项目沿用已确认的授权和镜像策略。
 - 缺少配套技能时保留可核实的结果，不能跳过必需审查或同步保护。
 
-## v0.5.1 的技能
+## v0.5.2 的技能
 
 ### 开发与协作
 
@@ -117,7 +123,7 @@ python3 -m pip check
 python3 -I -B tools/check_project.py
 ```
 
-检查会核对技能入口、界面、文档和索引，依次运行两组 Python 回归测试和前端测试。Git 传输测试使用临时仓库，发布测试模拟远端响应。PR 最后会从合并候选试打包、验证 ZIP 和 SHA256SUMS，不上传发布附件。
+检查会核对技能入口、界面、文档和索引，运行项目、控制台、制品传输和前端回归测试。Git 传输测试使用临时仓库，发布测试模拟远端响应。PR 最后会从合并候选试打包、验证 ZIP 和 SHA256SUMS，不上传发布附件。
 
 本地试打包可运行 `python3 -I tools/package_release.py HEAD /path/to/empty-output`。脚本从指定提交读取版本和文件，ZIP 内包含控制台、技能、许可证以及标明提交、文件摘要和权限的 RELEASE.json。GitHub 自动生成的源码归档不包含这份发行清单。
 
@@ -125,7 +131,7 @@ python3 -I -B tools/check_project.py
 
 - 组织统一镜像服务按五分钟间隔请求调度，按需创建或复用个人镜像 PR。审查无阻断且满足分支保护后，服务将个人 `main` 快进到组织 `main`。遇到调度延迟时，可按[定时同步验收步骤](.github/DELIVERY.md#判断定时同步是否成功)核对。请勿向项目仓库上传私钥。
 - 组织 `main` 更新触发 `Sync main and releases`，只读核验两端状态，最多等待 20 分钟。手动重跑时留空版本只核验主分支，填写版本则同时核验该版本的标签、发布信息和附件。
-- 当前只接入了主分支自动同步。发版前先确认组织镜像服务支持标签、Release 和附件同步，再通过 PR 更新版本和变更说明。在组织 `main` 手动运行 `Release` 时填写版本、完整提交 SHA、标题和说明。支持 `vX.Y.Z` 和 `vX.Y.Z-beta.N`。工作流只构建一次，核验草稿附件后在组织端发布，再显式调用只读镜像核验。
+- 组织镜像服务会核对已发布版本，将原始标签、Release 和附件同步到个人仓库。发版前先确认版本镜像可用，通过 PR 更新版本和变更说明。在组织 `main` 手动运行 `Release` 时填写版本、完整提交 SHA、标题和说明。支持 `vX.Y.Z` 和 `vX.Y.Z-beta.N`。工作流只构建一次，核验草稿附件后在组织端发布，再显式调用只读镜像核验。
 - 工作流变更复核、故障补跑和回退步骤见源码仓库的 `.github/DELIVERY.md`。镜像核验失败时保留已发布的组织版本。
 
 ## 使用范围
