@@ -34,6 +34,7 @@ jobs:
       contents: read
       id-token: write
     if: >-
+      github.event_name == 'workflow_dispatch' &&
       github.repository == 'shiyi-work/skills' &&
       github.repository_id == '1503371727' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -68,7 +69,9 @@ jobs:
           cd "$RUNNER_TEMP/release"
           sha256sum -c SHA256SUMS
       - id: archive
-        if: ${{ (steps.plan.outputs.build == 'true') && github.repository == 'shiyi-work/skills' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main') }}
+        if: >-
+          steps.plan.outputs.build == 'true' && github.repository == 'shiyi-work/skills' &&
+          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/s3-artifact
         with:
           operation: upload
@@ -94,7 +97,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/s3-artifact
-        if: ${{ github.repository == 'shiyi-work/skills' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main') }}
+        if: >-
+          github.repository == 'shiyi-work/skills' && github.event_name == 'workflow_dispatch' &&
+          github.ref == 'refs/heads/main'
         with:
           operation: download
           bucket: ${{ vars.S3_ARTIFACT_BUCKET }}

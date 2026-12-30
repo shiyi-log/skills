@@ -269,6 +269,20 @@ class Transfer(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         transfer.main()
 
+    def test_push_rejected_for_both_release_jobs_before_client(self):
+        name = "skills-" + SHA
+        os.environ.update(GITHUB_EVENT_NAME="push", ARTIFACT_PATH=str(self.folder / "release"),
+                          ARTIFACT_DAYS="30", ARTIFACT_NAME=name)
+        with patch.object(transfer, "client") as client:
+            for job, op in (("prepare", "upload"), ("publish", "download")):
+                os.environ.update(GITHUB_JOB=job, ARTIFACT_OP=op)
+                if op == "download":
+                    os.environ.update(ARTIFACT_NAME="", ARTIFACT_ID=self.prefix + "1/" + name + ".zip",
+                                      ARTIFACT_SHA256="b" * 64)
+                with self.subTest(job=job), self.assertRaisesRegex(ValueError, "trusted skills release"):
+                    transfer.main()
+            client.assert_not_called()
+
     def test_check_new_lists_only_this_repository_and_reports_original_run(self):
         os.environ.update(ARTIFACT_OP="check-new", ARTIFACT_NAME="skills-" + SHA)
         self.store.objects[ROOT + "891/2/skills-" + SHA + ".zip"] = None

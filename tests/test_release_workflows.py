@@ -120,6 +120,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(transfer["env"]["ARTIFACT_SHA256"], "${{ inputs.expected-sha256 }}")
         self.assertEqual(download["with"]["path"], upload["with"]["path"])
 
+    def test_release_transfers_only_on_manual_main_dispatch(self):
+        release = workflow("release")
+        self.assertEqual(set(release["on"]), {"workflow_dispatch"})
+        manual = "github.event_name == 'workflow_dispatch'"
+        self.assertIn(manual, release["jobs"]["prepare"]["if"])
+        for job in ("prepare", "publish"):
+            step, = [s for s in release["jobs"][job]["steps"] if s.get("uses") == "./.github/actions/s3-artifact"]
+            guard = step["if"]
+            self.assertIn(manual, guard)
+            self.assertNotIn("'push'", guard)
+            self.assertNotIn("||", guard)
+            self.assertIn("github.ref == 'refs/heads/main'", guard)
+
     def test_transfer_pins_destination_before_assuming_role(self):
         action = yaml.load((ROOT / ".github/actions/s3-artifact/action.yml").read_text(), Loader=yaml.BaseLoader)
         steps = action["runs"]["steps"]
