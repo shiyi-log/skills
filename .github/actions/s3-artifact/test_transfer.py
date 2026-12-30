@@ -291,6 +291,21 @@ class Transfer(unittest.TestCase):
                 transfer.main()
         self.assertEqual(self.store.listed, [ROOT])
 
+    def test_cli_reports_only_validated_original_run_for_check_new(self):
+        os.environ.update(ARTIFACT_OP="check-new", ARTIFACT_NAME="skills-" + SHA)
+        self.store.objects[ROOT + "891/2/skills-" + SHA + ".zip"] = None
+        with patch.object(sys, "argv", ["transfer.py"]), patch.object(transfer, "client", return_value=self.store):
+            with self.assertRaises(SystemExit) as found:
+                transfer.cli()
+            self.assertEqual(str(found.exception), "Bundle already exists, re-run the failed jobs of run 891")
+            with patch.object(self.store, "paginate", side_effect=RuntimeError("private-bucket/private-key")):
+                with self.assertRaises(SystemExit) as failed:
+                    transfer.cli()
+            self.assertEqual(str(failed.exception), "Artifact check-new failed (RuntimeError)")
+        for invalid in ("0", "01", "123\n", "４", "891/other"):
+            with self.assertRaises(ValueError):
+                transfer.ExistingArtifact(invalid)
+
     def test_misrouted_page_is_rejected_before_reading_any_object(self):
         for all_runs in (True, False):
             with self.subTest(all_runs=all_runs), patch.object(self.store, "paginate", return_value=[

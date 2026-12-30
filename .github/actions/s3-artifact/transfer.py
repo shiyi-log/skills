@@ -254,6 +254,13 @@ def release_payload(folder):
     return payload
 
 
+class ExistingArtifact(RuntimeError):
+    def __init__(self, run):
+        if not re.fullmatch(r"[1-9][0-9]*", run):
+            raise ValueError("Invalid original run")
+        super().__init__(f"Bundle already exists, re-run the failed jobs of run {run}")
+
+
 def main():
     _, prefix = scope()
     op = env["ARTIFACT_OP"]
@@ -274,7 +281,7 @@ def main():
             match = re.fullmatch(r"([1-9][0-9]*)/[1-9][0-9]*/" + re.escape(name + ".zip"),
                                  key.removeprefix(ROOT))
             if match:
-                raise RuntimeError(f"Bundle already exists, re-run the failed jobs of run {match[1]}")
+                raise ExistingArtifact(match[1])
         return
     path = Path(env["ARTIFACT_PATH"])
     if path != Path(env["RUNNER_TEMP"]) / "release" or path.is_symlink():
@@ -298,6 +305,8 @@ def cli():
     # SDK exceptions can contain bucket names, local paths and signed URLs.
     try:
         main()
+    except ExistingArtifact as exc:
+        raise SystemExit(str(exc)) from None
     except Exception as exc:
         operation = env.get("ARTIFACT_OP")
         stage = operation if operation in ("upload", "download", "check-new") else "transfer"

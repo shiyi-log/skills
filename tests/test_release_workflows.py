@@ -27,7 +27,7 @@ class WorkflowTests(unittest.TestCase):
     def test_release_uses_the_same_input_commit_for_plan_build_publish_and_mirror(self):
         jobs = workflow("release")["jobs"]
         steps = jobs["prepare"]["steps"]
-        plan = next(s for s in steps if s.get("id") == "plan")
+        plan = next(s for s in jobs["checks"]["steps"] if s.get("id") == "plan")
         build = next(s for s in steps if "package_release.py" in s.get("run", ""))
         publish = next(s for s in jobs["publish"]["steps"] if "delivery.py publish" in s.get("run", ""))
         for step in (plan, build, publish):
@@ -51,11 +51,37 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("secrets.", json.dumps(pr))
         self.assertNotIn("permissions", pr["jobs"]["checks"])
         self.assertEqual(release["jobs"]["prepare"]["permissions"], {"contents": "read", "id-token": "write"})
-        for job in [pr["jobs"]["checks"], release["jobs"]["prepare"]]:
+        self.assertEqual(release["jobs"]["checks"]["permissions"], {"contents": "read"})
+        for job in [pr["jobs"]["checks"], release["jobs"]["checks"]]:
             self.assertIn("./.github/actions/check-project", [s.get("uses") for s in job["steps"]])
         composite = (ROOT / ".github/actions/check-project/action.yml").read_text()
         self.assertIn("tools/check_project.py", composite)
         self.assertNotIn("secrets.", composite)
+
+    def test_checks_must_pass_before_the_locked_build_and_upload(self):
+        jobs = workflow("release")["jobs"]
+        checks, prepare = jobs["checks"], jobs["prepare"]
+        self.assertEqual(checks["outputs"], {"build": "${{ steps.plan.outputs.build }}"})
+        check, = [s for s in checks["steps"] if s.get("uses") == "./.github/actions/check-project"]
+        self.assertEqual(check["if"], "steps.plan.outputs.build == 'true'")
+        self.assertNotIn("continue-on-error", json.dumps(checks))
+        self.assertNotIn("S3_ARTIFACT_", json.dumps(checks))
+        self.assertNotIn("check-project", json.dumps(prepare))
+        self.assertEqual(prepare["needs"], "checks")
+        self.assertIn("needs.checks.result == 'success' && needs.checks.outputs.build == 'true'", prepare["if"])
+        self.assertNotIn("||", prepare["if"])
+        self.assertEqual(prepare["steps"][0]["with"]["ref"], "${{ github.sha }}")
+        self.assertEqual(jobs["publish"]["if"], "needs.prepare.result == 'success'")
+
+    def test_existing_release_skips_both_oidc_jobs_but_still_verifies_mirror(self):
+        mirror = workflow("release")["jobs"]["mirror"]
+        self.assertEqual(mirror["needs"], ["checks", "prepare", "publish"])
+        self.assertEqual(" ".join(mirror["if"].split()),
+                         "!cancelled() && needs.checks.result == 'success' && "
+                         "((needs.checks.outputs.build == 'true' && needs.prepare.result == 'success' && "
+                         "needs.publish.result == 'success') || "
+                         "(needs.checks.outputs.build == 'false' && needs.prepare.result == 'skipped' && "
+                         "needs.publish.result == 'skipped'))")
 
     def test_pr_checks_the_release_transfer_lock_without_aws(self):
         actions = ROOT / ".github/actions"
@@ -77,7 +103,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(set(release["on"]), {"workflow_dispatch"})
         self.assertEqual(set(sync["on"]), {"push", "workflow_call", "workflow_dispatch"})
         self.assertEqual(sync["on"]["push"], {"branches": ["main"]})
-        for flow, job in [(release, "prepare"), (sync, "mirror")]:
+        for flow, job in [(release, "checks"), (release, "prepare"), (sync, "mirror")]:
             self.assertEqual(flow["permissions"], {"contents": "read"})
             guard = flow["jobs"][job]["if"]
             for value in (d.SOURCE, str(d.IDS[d.SOURCE]), d.MAIN):
@@ -92,7 +118,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(jobs["publish"]["permissions"], {"contents": "write", "id-token": "write"})
         self.assertEqual(jobs["publish"]["needs"], "prepare")
         self.assertIn("needs.prepare.outputs.artifact", json.dumps(jobs["publish"]))
-        self.assertEqual(jobs["mirror"]["needs"], ["prepare", "publish"])
+        self.assertEqual(jobs["mirror"]["needs"], ["checks", "prepare", "publish"])
         self.assertEqual(jobs["mirror"]["uses"], "./.github/workflows/sync-main.yml")
         self.assertNotIn("package_release.py", json.dumps(sync))
         self.assertEqual(json.dumps(release).count("package_release.py"), 1)

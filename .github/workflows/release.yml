@@ -29,10 +29,9 @@ concurrency:
   queue: max
 
 jobs:
-  prepare:
+  checks:
     permissions:
       contents: read
-      id-token: write
     if: >-
       github.event_name == 'workflow_dispatch' &&
       github.repository == 'shiyi-work/skills' &&
@@ -41,8 +40,6 @@ jobs:
     timeout-minutes: 15
     outputs:
       build: ${{ steps.plan.outputs.build }}
-      artifact: ${{ steps.archive.outputs.artifact-id }}
-      artifact_sha256: ${{ steps.archive.outputs.artifact-sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,8 +55,31 @@ jobs:
         run: python3 -I -B tools/delivery.py plan
       - if: steps.plan.outputs.build == 'true'
         uses: ./.github/actions/check-project
+
+  prepare:
+    needs: checks
+    if: >-
+      needs.checks.result == 'success' && needs.checks.outputs.build == 'true' &&
+      github.event_name == 'workflow_dispatch' && github.repository == 'shiyi-work/skills' &&
+      github.repository_id == '1503371727' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      artifact: ${{ steps.archive.outputs.artifact-id }}
+      artifact_sha256: ${{ steps.archive.outputs.artifact-sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
       - name: 从锁定提交构建一次
-        if: steps.plan.outputs.build == 'true'
         env:
           COMMIT: ${{ inputs.commit }}
         run: |
@@ -70,8 +90,8 @@ jobs:
           sha256sum -c SHA256SUMS
       - id: archive
         if: >-
-          steps.plan.outputs.build == 'true' && github.repository == 'shiyi-work/skills' &&
-          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+          github.repository == 'shiyi-work/skills' && github.event_name == 'workflow_dispatch' &&
+          github.ref == 'refs/heads/main'
         uses: ./.github/actions/s3-artifact
         with:
           operation: upload
@@ -85,7 +105,7 @@ jobs:
 
   publish:
     needs: prepare
-    if: needs.prepare.outputs.build == 'true'
+    if: needs.prepare.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -120,11 +140,11 @@ jobs:
         run: python3 -I -B tools/delivery.py publish "$RUNNER_TEMP/release"
 
   mirror:
-    needs: [prepare, publish]
+    needs: [checks, prepare, publish]
     if: >-
-      !cancelled() && needs.prepare.result == 'success' &&
-      (needs.publish.result == 'success' ||
-       (needs.prepare.outputs.build == 'false' && needs.publish.result == 'skipped'))
+      !cancelled() && needs.checks.result == 'success' &&
+      ((needs.checks.outputs.build == 'true' && needs.prepare.result == 'success' && needs.publish.result == 'success') ||
+       (needs.checks.outputs.build == 'false' && needs.prepare.result == 'skipped' && needs.publish.result == 'skipped'))
     uses: ./.github/workflows/sync-main.yml
     with:
       version: ${{ inputs.version }}
