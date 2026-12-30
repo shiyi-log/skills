@@ -33,7 +33,10 @@ class WorkflowPolicyTests(unittest.TestCase):
                     self.assertNotIn("secrets", job)
                     self.assertNotIn("MIRROR_TOKEN", job.get("env", {}))
                     access = "write" if (name, key) == ("release", "publish") else "read"
-                    self.assertEqual(job.get("permissions", flow["permissions"]), {"contents": access})
+                    expected = {"contents": access}
+                    if name == "release" and key in {"probe_upload", "probe_download"}:
+                        expected["id-token"] = "write"
+                    self.assertEqual(job.get("permissions", flow["permissions"]), expected)
                     for step in job.get("steps", []):
                         action = step.get("uses", "").partition("@")[0].lower()
                         self.assertNotEqual(action, "actions/create-github-app-token")

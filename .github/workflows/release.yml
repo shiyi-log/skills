@@ -3,6 +3,11 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
+      transfer_check:
+        description: 临时传输验收（off 保留原发布流程，验收时版本、标题和说明均填 transfer-check）
+        type: choice
+        default: 'off'
+        options: ['off', small, multipart]
       version:
         description: 版本号，如 v1.2.3 或 v1.2.3-beta.1
         required: true
@@ -29,8 +34,84 @@ concurrency:
   queue: max
 
 jobs:
+  probe_checks:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'shiyi-work/skills' &&
+      github.repository_id == '1503371727' && github.ref == 'refs/heads/main' &&
+      (inputs.transfer_check != 'off' || inputs.version == 'transfer-check')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: 核实验收参数，禁止重复派发上传作业
+        env:
+          VALID: >-
+            ${{ github.run_attempt == '1' && inputs.commit == github.sha &&
+            inputs.version == 'transfer-check' && inputs.title == 'transfer-check' &&
+            inputs.notes == 'transfer-check' &&
+            (inputs.transfer_check == 'small' || inputs.transfer_check == 'multipart') }}
+        run: test "$VALID" = true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/check-project
+
+  probe_upload:
+    needs: probe_checks
+    if: >-
+      needs.probe_checks.result == 'success' && github.run_attempt == '1' &&
+      github.repository == 'shiyi-work/skills' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      artifact: ${{ steps.transfer.outputs.artifact-id }}
+      sha256: ${{ steps.transfer.outputs.artifact-sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: transfer
+        uses: ./.github/actions/s3-artifact
+        with:
+          mode: ${{ inputs.transfer_check }}
+          bucket: ${{ vars.S3_ARTIFACT_BUCKET }}
+          region: ${{ vars.S3_ARTIFACT_REGION }}
+          role-arn: ${{ vars.S3_ARTIFACT_ROLE_ARN }}
+
+  probe_download:
+    needs: probe_upload
+    if: >-
+      needs.probe_upload.result == 'success' && github.repository == 'shiyi-work/skills' &&
+      github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/s3-artifact
+        with:
+          mode: ${{ inputs.transfer_check }}
+          bucket: ${{ vars.S3_ARTIFACT_BUCKET }}
+          region: ${{ vars.S3_ARTIFACT_REGION }}
+          role-arn: ${{ vars.S3_ARTIFACT_ROLE_ARN }}
+          artifact-ids: ${{ needs.probe_upload.outputs.artifact }}
+          expected-sha256: ${{ needs.probe_upload.outputs.sha256 }}
+
   prepare:
     if: >-
+      inputs.transfer_check == 'off' && inputs.version != 'transfer-check' &&
       github.repository == 'shiyi-work/skills' &&
       github.repository_id == '1503371727' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -74,7 +155,7 @@ jobs:
 
   publish:
     needs: prepare
-    if: needs.prepare.outputs.build == 'true'
+    if: inputs.transfer_check == 'off' && needs.prepare.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -102,7 +183,7 @@ jobs:
   mirror:
     needs: [prepare, publish]
     if: >-
-      !cancelled() && needs.prepare.result == 'success' &&
+      !cancelled() && inputs.transfer_check == 'off' && needs.prepare.result == 'success' &&
       (needs.publish.result == 'success' ||
        (needs.prepare.outputs.build == 'false' && needs.publish.result == 'skipped'))
     uses: ./.github/workflows/sync-main.yml
