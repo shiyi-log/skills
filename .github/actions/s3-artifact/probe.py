@@ -12,6 +12,34 @@ import transfer
 
 env = os.environ
 OPERATIONS = {"small": "PutObject", "multipart": "CompleteMultipartUpload"}
+S3_OPERATIONS = {"PutObject", "CreateMultipartUpload", "UploadPart", "CompleteMultipartUpload",
+                 "AbortMultipartUpload", "HeadObject", "GetObject"}
+S3_ERRORS = {
+    "AccessDenied", "AuthorizationHeaderMalformed", "BadDigest", "ConditionalRequestConflict",
+    "EntityTooLarge", "EntityTooSmall", "ExpiredToken", "IllegalLocationConstraintException",
+    "InternalError", "InvalidAccessKeyId", "InvalidArgument", "InvalidDigest", "InvalidPart",
+    "InvalidPartOrder", "InvalidRequest", "InvalidTag", "InvalidToken", "MalformedXML",
+    "MissingContentLength", "NoSuchBucket", "NoSuchKey", "NoSuchUpload", "NotImplemented",
+    "PermanentRedirect", "PreconditionFailed", "RequestTimeTooSkewed", "RequestTimeout",
+    "ServiceUnavailable", "SignatureDoesNotMatch", "SlowDown", "TemporaryRedirect",
+}
+
+
+def report_response(model, http_response, parsed, **kwargs):
+    # Observe the response before upload_file wraps it. Never log messages or headers.
+    status = http_response.status_code
+    if type(status) is not int or status < 300:
+        return
+    operation = model.name
+    error = parsed.get("Error") if isinstance(parsed, dict) else None
+    code = error.get("Code") if isinstance(error, dict) else None
+    if type(operation) is not str or operation not in S3_OPERATIONS:
+        operation = "Other"
+    if status not in {301, 307, 400, 401, 403, 404, 405, 408, 409, 412, 413, 429, 500, 501, 502, 503, 504}:
+        status = "Other"
+    if type(code) is not str or code not in S3_ERRORS:
+        code = "Other"
+    print(f"S3 response: {operation} {status} {code}")
 
 
 def check_context():
@@ -91,6 +119,7 @@ def main():
     name = check_context()
     mode = env["PROBE_MODE"]
     client = transfer.client()
+    client.meta.events.register("after-call.s3", report_response)
     with tempfile.TemporaryDirectory(dir=env["RUNNER_TEMP"]) as tmp:
         folder = Path(tmp)
         target = folder / "received"
@@ -115,7 +144,11 @@ def cli():
             raise ValueError("Unexpected arguments")
     except Exception as exc:
         # SDK exceptions can contain request data. Never emit the underlying error.
-        raise SystemExit(f"Synthetic transfer failed ({type(exc).__name__})") from None
+        category = type(exc).__name__
+        if category not in {"ClientError", "S3UploadFailedError", "RuntimeError", "ValueError",
+                            "EndpointConnectionError", "ConnectTimeoutError", "ReadTimeoutError"}:
+            category = "Other"
+        raise SystemExit(f"Synthetic transfer failed ({category})") from None
 
 
 if __name__ == "__main__":
