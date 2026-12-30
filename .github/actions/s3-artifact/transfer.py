@@ -179,9 +179,14 @@ def extract(archive, root, written):
             if target.resolve() != target or target in written:
                 raise ValueError("Linked or duplicate output path")
             target.parent.mkdir(parents=True, exist_ok=True)
-            with z.open(entry) as src, target.open("wb") as dst:
+            with z.open(entry) as src, target.open("xb") as dst:
                 shutil.copyfileobj(src, dst)
             written.add(target)
+
+
+def require_clean_destination(dest):
+    if dest.is_symlink() or (dest.exists() and (not dest.is_dir() or any(dest.iterdir()))):
+        raise ValueError("Download requires a new or empty directory")
 
 
 def download(s3, tmp):
@@ -193,12 +198,11 @@ def download(s3, tmp):
         raise ValueError("An exact object key requires its producer's SHA-256 and vice versa")
     if not name and not pattern and not exact:
         raise ValueError("An artifact name, key or explicit pattern is required")
+    dest = Path(env["ARTIFACT_PATH"])
+    require_clean_destination(dest)
     # Validate an exact key against the same run/attempt rules without listing the bucket.
     candidates = (exact,) if exact else keys(s3)
     objects = select(candidates, prefix, int(env["GITHUB_RUN_ATTEMPT"]), name, pattern, exact)
-    dest = Path(env["ARTIFACT_PATH"])
-    if dest.is_symlink():
-        raise ValueError("Refusing symlink destination")
     flat = bool(name or exact or env["ARTIFACT_MERGE"].lower() == "true")
     written = set()
     for label, key in objects.items():
@@ -213,6 +217,8 @@ def download(s3, tmp):
         s3.download_file(bucket, key, str(archive))
         if digest(archive) != (expected or info["sha256"]):
             raise ValueError("Artifact checksum mismatch")
+        if not written:
+            require_clean_destination(dest)
         extract(archive, dest if flat else dest / label, written)
         print("Verified " + key)
 

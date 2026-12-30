@@ -105,6 +105,52 @@ class Transfer(unittest.TestCase):
         self.assertEqual((self.dest / "file").read_bytes(), b"ok")
         self.assertFalse((self.dest / ".hidden").exists())
 
+    def test_retry_rejects_existing_files_before_storage_access(self):
+        (self.source / "file").write_bytes(b"prepared")
+        self.send()
+        key, sha = self.prepared()
+        os.environ.update(GITHUB_RUN_ATTEMPT="2", ARTIFACT_NAME="", ARTIFACT_ID=key, ARTIFACT_SHA256=sha)
+        self.dest.mkdir()
+        self.store = Mock(spec=Store, wraps=self.store)
+        for name in ("file", "extra", ".hidden"):
+            with self.subTest(name=name):
+                stale = self.dest / name
+                stale.write_bytes(b"previous")
+                with self.assertRaisesRegex(ValueError, "empty directory"):
+                    self.receive()
+                self.assertEqual(self.store.mock_calls, [])
+                self.assertEqual({p.name: p.read_bytes() for p in self.dest.iterdir()}, {name: b"previous"})
+                stale.unlink()
+        self.receive()
+        self.assertEqual((self.dest / "file").read_bytes(), b"prepared")
+
+    def test_download_rechecks_directory_before_extraction(self):
+        (self.source / "file").write_bytes(b"prepared")
+        self.send()
+        download = self.store.download_file
+
+        def add_file(*args):
+            download(*args)
+            self.dest.mkdir()
+            (self.dest / "extra").write_bytes(b"concurrent")
+
+        with patch.object(self.store, "download_file", side_effect=add_file):
+            with self.assertRaisesRegex(ValueError, "empty directory"):
+                self.receive()
+        self.assertFalse((self.dest / "file").exists())
+        self.assertEqual((self.dest / "extra").read_bytes(), b"concurrent")
+
+    def test_extract_does_not_replace_files_created_after_preflight(self):
+        archive = self.folder / "test.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("file", b"prepared")
+        self.dest.mkdir()
+        target = self.dest / "file"
+        target.write_bytes(b"concurrent")
+        with self.assertRaises(FileExistsError):
+            transfer.extract(archive, self.dest, set())
+        self.assertEqual(target.read_bytes(), b"concurrent")
+
     def test_replaced_object_and_metadata_cannot_replace_prepared_digest(self):
         (self.source / "file").write_bytes(b"original")
         self.send()
