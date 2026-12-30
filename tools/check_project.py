@@ -16,7 +16,7 @@ def main():
         os.environ.update(CODEX_HOME=home, GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0")
         subprocess.run([sys.executable, "-I", "-B", "skills/skill-release-check/scripts/check_skills.py",
                         "skills", "--index", "README.md", "--require-ui"], check=True)
-        for folder in ("tests", "console/tests"):
+        for folder in ("tests", "console/tests", ".github/actions/s3-artifact"):
             suite = unittest.TestLoader().discover(folder)
             result = unittest.TextTestRunner(verbosity=2).run(suite)
             if result.testsRun <= len(result.skipped) or not result.wasSuccessful():
