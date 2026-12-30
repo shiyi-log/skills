@@ -25,6 +25,9 @@ class ProbeStore(test_transfer.Store):
         self.abort_status = 204
 
     def register(self, event, handler):
+        if event == "after-call.s3":
+            self.observer = handler
+            return
         if event == "after-call.s3.AbortMultipartUpload":
             self.abort_handler = handler
             return
@@ -41,6 +44,8 @@ class ProbeStore(test_transfer.Store):
             if self.objects[key] != (Path(file).read_bytes(), ExtraArgs):
                 raise AssertionError("Duplicate differs from original")
             status, code = self.fail_duplicate
+            self.observer(SimpleNamespace(name=operation), SimpleNamespace(status_code=status),
+                          {"Error": {"Code": code}})
             self.handler(SimpleNamespace(status_code=status), {"Error": {"Code": code}})
             if status != 200:
                 if operation == "CompleteMultipartUpload" and self.abort_status:
@@ -79,6 +84,7 @@ class ProbeTests(unittest.TestCase):
         os.environ["PROBE_MODE"] = mode
         probe.main()
         self.assertEqual(self.store.calls, [(operation, self.key)] * 2)
+        self.assertIn(f"S3 response: {operation} 412 PreconditionFailed", self.log.getvalue())
         archive, info = self.store.objects[self.key]
         self.assertEqual(info["Tagging"], "retention=30")
         output = dict(line.split("=", 1) for line in self.out.read_text().splitlines())
@@ -132,6 +138,35 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(str(error.exception), "Synthetic transfer failed (RuntimeError)")
         self.assertNotIn("raw sdk", self.log.getvalue())
         self.assertFalse(self.out.exists())
+
+    def test_first_upload_failure_reports_allowlisted_fields_only(self):
+        def fail(*args, **kwargs):
+            self.store.observer(SimpleNamespace(name="PutObject"), SimpleNamespace(status_code=403),
+                                {"Error": {"Code": "AccessDenied", "Message": "private"}},
+                                context={"request": "private"})
+            raise type("UntrustedDetail", (Exception,), {})("private")
+
+        with patch.object(self.store, "upload_file", side_effect=fail) as put, \
+                patch.object(sys, "argv", ["probe.py"]), self.assertRaises(SystemExit) as error:
+            probe.cli()
+        put.assert_called_once()
+        self.assertEqual(str(error.exception), "Synthetic transfer failed (Other)")
+        self.assertEqual(self.log.getvalue(), "S3 response: PutObject 403 AccessDenied\n")
+        self.assertFalse(self.out.exists())
+
+    def test_response_does_not_echo_unknown_or_malformed_fields(self):
+        for code in ("AccessDenied\n::error::private", "private", [], None):
+            probe.report_response(SimpleNamespace(name="private"), SimpleNamespace(status_code=499),
+                                  {"Error": {"Code": code}})
+        probe.report_response(SimpleNamespace(name="GetObject"), SimpleNamespace(status_code=404), None)
+        self.assertEqual(self.log.getvalue(), "S3 response: Other Other Other\n" * 4
+                         + "S3 response: GetObject 404 Other\n")
+
+    def test_no_diagnostics_for_success_or_untrusted_status(self):
+        for status in (200, 204, None, "403\nprivate"):
+            probe.report_response(SimpleNamespace(name="PutObject"), SimpleNamespace(status_code=status),
+                                  {"Error": {"Code": "AccessDenied"}})
+        self.assertEqual(self.log.getvalue(), "")
 
     def test_rejects_success_or_wrong_error_on_repeat(self):
         for reply in ((200, ""), (412, "Other"), (409, "ConditionalRequestConflict")):
