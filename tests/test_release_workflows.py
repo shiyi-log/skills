@@ -120,6 +120,33 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(transfer["env"]["ARTIFACT_SHA256"], "${{ inputs.expected-sha256 }}")
         self.assertEqual(download["with"]["path"], upload["with"]["path"])
 
+    def test_transfer_pins_destination_before_assuming_role(self):
+        action = yaml.load((ROOT / ".github/actions/s3-artifact/action.yml").read_text(), Loader=yaml.BaseLoader)
+        steps = action["runs"]["steps"]
+        guard = steps[0]
+        self.assertIn("transfer.py\" --check-context", guard["run"])
+        self.assertIn("ACTIONS_ID_TOKEN_REQUEST_URL", guard["run"])
+        self.assertIn("ACTIONS_ID_TOKEN_REQUEST_TOKEN", guard["run"])
+        oidc, = [s for s in steps if s.get("id") == "oidc"]
+        transfer, = [s for s in steps if s.get("id") == "transfer"]
+        self.assertLess(steps.index(oidc), steps.index(transfer))
+        self.assertEqual(oidc["with"]["output-credentials"], "true")
+        self.assertEqual(oidc["with"]["output-env-credentials"], "false")
+        self.assertEqual(oidc["with"]["role-to-assume"], "${{ inputs.role-arn }}")
+        self.assertEqual(oidc["with"]["aws-region"], "${{ inputs.region }}")
+        for step in (guard, transfer):
+            self.assertEqual(step["env"]["ARTIFACT_BUCKET"], "${{ inputs.bucket }}")
+            self.assertEqual(step["env"]["ARTIFACT_REGION"], "${{ inputs.region }}")
+        for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
+            output = key.lower().replace("_", "-")
+            self.assertEqual(transfer["env"][key], "${{ steps.oidc.outputs." + output + " }}")
+        jobs = workflow("release")["jobs"]
+        for job in ("prepare", "publish"):
+            step, = [s for s in jobs[job]["steps"] if s.get("uses") == "./.github/actions/s3-artifact"]
+            self.assertEqual(step["with"]["bucket"], "${{ vars.S3_ARTIFACT_BUCKET }}")
+            self.assertEqual(step["with"]["region"], "${{ vars.S3_ARTIFACT_REGION }}")
+            self.assertEqual(step["with"]["role-arn"], "${{ vars.S3_ARTIFACT_ROLE_ARN }}")
+
     def test_mirror_checks_both_manual_and_release_inputs_with_a_bounded_wait(self):
         sync = workflow("sync-main")
         manual = sync["on"]["workflow_dispatch"]["inputs"]

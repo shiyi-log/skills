@@ -147,6 +147,19 @@ class PackageReleaseTests(unittest.TestCase):
         self.commit_version("v1.2.4-beta.12")
         self.check_package(self.sha, "v1.2.4-beta.12")
 
+    def test_transport_verifies_release_bytes_before_upload(self):
+        with patch.object(sys, "path", [str(ROOT / ".github/actions/s3-artifact"), *sys.path]):
+            import transfer
+        package_release.build(self.sha, self.output)
+        with patch.dict(os.environ, GITHUB_SHA=self.sha):
+            payload = transfer.release_payload(self.output)
+            self.assertEqual(set(payload), {"skills-v1.2.3.zip", "SHA256SUMS"})
+            for name, data in payload.items():
+                self.assertEqual(data, (self.output / name).read_bytes())
+            (self.output / "SHA256SUMS").write_bytes(b"invalid")
+            with self.assertRaisesRegex(ValueError, "SHA256SUMS"):
+                transfer.release_payload(self.output)
+
     def test_existing_archive_or_checksum_blocks_all_output(self):
         for name in ("skills-v1.2.3.zip", "SHA256SUMS"):
             with self.subTest(name=name), tempfile.TemporaryDirectory(dir=self.root) as tmp:

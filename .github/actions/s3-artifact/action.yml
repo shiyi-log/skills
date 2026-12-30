@@ -29,8 +29,8 @@ inputs:
     description: error, warn or ignore
     default: warn
   retention-days:
-    description: S3 lifecycle period in days
-    default: '7'
+    description: Retention tag in days. The storage service must enforce expiration.
+    default: '30'
   compression-level:
     description: ZIP compression from 0 to 9
     default: '6'
@@ -56,13 +56,15 @@ runs:
     - name: Check trusted context and configuration
       shell: bash
       env:
-        BUCKET: ${{ inputs.bucket }}
-        REGION: ${{ inputs.region }}
+        ARTIFACT_BUCKET: ${{ inputs.bucket }}
+        ARTIFACT_REGION: ${{ inputs.region }}
         ROLE: ${{ inputs.role-arn }}
       run: |
         set -euo pipefail
-        [[ "$GITHUB_REPOSITORY_OWNER" == shiyi-work && "$GITHUB_EVENT_NAME" =~ ^(push|workflow_dispatch)$ ]] || exit 1
-        [[ -n "$BUCKET" && -n "$REGION" && -n "$ROLE" && -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]] || exit 1
+        [[ "$ROLE" =~ ^arn:aws:iam::[0-9]{12}:role/[a-zA-Z0-9_+=,.@/-]+$ ]] || exit 1
+        [[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" && -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]] || exit 1
+        python3 -I -B "$GITHUB_ACTION_PATH/transfer.py" --check-context
+        printf '::add-mask::%s\n' "$ARTIFACT_BUCKET"
     - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
       if: inputs.python == ''
       id: runtime
@@ -86,6 +88,7 @@ runs:
         role-to-assume: ${{ inputs.role-arn }}
         aws-region: ${{ inputs.region }}
         role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
+        mask-aws-account-id: true
         output-credentials: true
         output-env-credentials: false
     - name: Transfer and verify artifact

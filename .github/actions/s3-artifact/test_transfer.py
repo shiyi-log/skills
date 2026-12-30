@@ -2,6 +2,7 @@
 import hashlib
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -10,11 +11,22 @@ import zipfile
 import transfer
 
 
+BUCKET = "offline-skills-bucket"
+SHA = "a" * 40
+ROOT = "skills/v1/1503371727/"
+
+
 class Store:
     def __init__(self):
         self.objects = {}
+        self.listed = []
+
+    def check(self, bucket, key):
+        if bucket != BUCKET or not key.startswith(ROOT):
+            raise AssertionError("Unexpected bucket or prefix")
 
     def upload_file(self, file, bucket, key, ExtraArgs):
+        self.check(bucket, key)
         self.objects[key] = (Path(file).read_bytes(), ExtraArgs)
 
     def get_paginator(self, operation):
@@ -22,14 +34,18 @@ class Store:
         return self
 
     def paginate(self, Bucket, Prefix):
+        self.check(Bucket, Prefix)
+        self.listed.append(Prefix)
         for key in self.objects:
             if key.startswith(Prefix):
                 yield {"Contents": [{"Key": key}]}
 
     def head_object(self, Bucket, Key):
+        self.check(Bucket, Key)
         return self.objects[Key][1]
 
     def download_file(self, bucket, key, file):
+        self.check(bucket, key)
         Path(file).write_bytes(self.objects[key][0])
 
 
@@ -41,10 +57,18 @@ class Transfer(unittest.TestCase):
         self.source = self.folder / "build"
         self.source.mkdir()
         self.dest = self.folder / "output"
-        self.prefix = "v1/42/123/"
+        self.prefix = ROOT + "123/"
         self.store = Store()
+        pin = patch.object(transfer, "BUCKET_SHA256", hashlib.sha256(BUCKET.encode()).hexdigest(), create=True)
+        pin.start()
+        self.addCleanup(pin.stop)
         context = patch.dict(os.environ, GITHUB_OUTPUT=str(self.folder / "outputs"),
-                             GITHUB_SHA="a" * 40, GITHUB_RUN_ATTEMPT="1",
+                             GITHUB_SHA=SHA, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1",
+                             GITHUB_REPOSITORY="shiyi-work/skills", GITHUB_REPOSITORY_ID="1503371727",
+                             GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="workflow_dispatch",
+                             GITHUB_WORKFLOW_REF="shiyi-work/skills/.github/workflows/release.yml@refs/heads/main",
+                             ARTIFACT_BUCKET=BUCKET, ARTIFACT_REGION="ap-southeast-1",
+                             RUNNER_TEMP=str(self.folder), GITHUB_JOB="prepare", ARTIFACT_OP="upload",
                              ARTIFACT_DAYS="7", ARTIFACT_LEVEL="0", ARTIFACT_MISSING="error",
                              ARTIFACT_NAME="app", ARTIFACT_MERGE="false",
                              ARTIFACT_PATTERN="", ARTIFACT_ID="", ARTIFACT_SHA256="",
@@ -53,11 +77,11 @@ class Transfer(unittest.TestCase):
         self.addCleanup(context.stop)
 
     def send(self):
-        transfer.upload(self.store, "bucket", self.prefix, self.folder)
+        transfer.upload(self.store, self.folder)
 
     def receive(self):
         os.environ["ARTIFACT_PATH"] = str(self.dest)
-        transfer.download(self.store, "bucket", self.prefix, self.folder)
+        transfer.download(self.store, self.folder)
 
     def prepared(self):
         lines = (self.folder / "outputs").read_text().splitlines()
@@ -117,10 +141,15 @@ class Transfer(unittest.TestCase):
         self.store = Mock(spec=Store, wraps=self.store)
         os.environ.update(GITHUB_RUN_ATTEMPT="2", ARTIFACT_NAME="", ARTIFACT_SHA256="b" * 64)
         for key in ("v1/11/123/1/app.zip", "v1/42/124/1/app.zip", self.prefix + "3/app.zip",
+                    "v1/1503371727/123/1/app.zip", "other/" + self.prefix + "1/app.zip",
+                    "Skills/v1/1503371727/123/1/app.zip", "skills-old/v1/1503371727/123/1/app.zip",
+                    "skills/v1/1495808016/123/1/app.zip", ROOT + "124/1/app.zip",
+                    self.prefix + "1/../app.zip", self.prefix + "1/%2e%2e%2fapp.zip",
+                    self.prefix + "1/..\\app.zip", self.prefix + "01/app.zip",
                     self.prefix + "0/app.zip", self.prefix + "1/sub/app.zip", self.prefix + "1/app"):
             with self.subTest(key=key):
                 os.environ["ARTIFACT_ID"] = key
-                with self.assertRaises(FileNotFoundError):
+                with self.assertRaises((FileNotFoundError, ValueError)):
                     self.receive()
                 self.assertEqual(self.store.mock_calls, [])
 
@@ -134,7 +163,7 @@ class Transfer(unittest.TestCase):
                 patch.object(self.store, "head_object", side_effect=FileNotFoundError) as head:
             with self.assertRaises(FileNotFoundError):
                 self.receive()
-            head.assert_called_once_with(Bucket="bucket", Key=key)
+            head.assert_called_once_with(Bucket=BUCKET, Key=key)
         self.assertFalse(self.dest.exists())
 
     def test_upload_excludes_only_its_own_archive(self):
@@ -149,7 +178,7 @@ class Transfer(unittest.TestCase):
             return write(archive, path, *args, **kwargs)
 
         with patch.object(zipfile.ZipFile, "write", guarded_write):
-            transfer.upload(self.store, "bucket", self.prefix, work)
+            transfer.upload(self.store, work)
         with zipfile.ZipFile(work / "artifact.zip") as archive:
             self.assertEqual(archive.namelist(), ["artifact.zip"])
             self.assertEqual(archive.read("artifact.zip"), b"original")
@@ -170,6 +199,113 @@ class Transfer(unittest.TestCase):
         os.environ.update(ARTIFACT_NAME="", ARTIFACT_PATTERN="bin-*", ARTIFACT_MERGE="true")
         self.receive()
         self.assertEqual(sorted(f.name for f in self.dest.iterdir()), ["amd64", "arm64"])
+        self.assertEqual(self.store.listed, [self.prefix])
+
+    def test_context_rejects_wrong_destination_and_untrusted_runs(self):
+        bad = {
+            "ARTIFACT_BUCKET": ["", BUCKET.upper(), BUCKET + "-other", BUCKET + "/skills"],
+            "ARTIFACT_REGION": ["us-east-1", "AP-SOUTHEAST-1", ""],
+            "GITHUB_REPOSITORY": ["shiyi-log/skills", "shiyi-work/Skills", "shiyi-work/skills-old"],
+            "GITHUB_REPOSITORY_ID": ["1495808016", "1503371727/", ""],
+            "GITHUB_EVENT_NAME": ["pull_request", "push", "workflow_call"],
+            "GITHUB_REF": ["refs/tags/v1.0.0", "refs/heads/main2"],
+            "GITHUB_WORKFLOW_REF": [os.environ["GITHUB_WORKFLOW_REF"].replace("release", "pr-ci")],
+            "GITHUB_RUN_ID": ["0", "01", "1/../2", "４", " "],
+            "GITHUB_RUN_ATTEMPT": ["0", "01", "+1", "../1", "1\n", "٣"],
+            "GITHUB_SHA": ["", SHA + "/x", "z" * 40],
+        }
+        self.assertEqual(transfer.scope(), (BUCKET, self.prefix))
+        for field, values in bad.items():
+            for value in values:
+                with self.subTest(field=field, value=value), patch.dict(os.environ, {field: value}):
+                    with self.assertRaises(ValueError):
+                        transfer.scope()
+                    with self.assertRaises(ValueError):
+                        transfer.main()
+
+    def test_check_new_lists_only_this_repository_and_reports_original_run(self):
+        os.environ.update(ARTIFACT_OP="check-new", ARTIFACT_NAME="skills-" + SHA)
+        self.store.objects[ROOT + "891/2/skills-" + SHA + ".zip"] = None
+        with patch.object(transfer, "client", return_value=self.store):
+            with self.assertRaisesRegex(RuntimeError, "run 891$"):
+                transfer.main()
+        self.assertEqual(self.store.listed, [ROOT])
+
+    def test_misrouted_page_is_rejected_before_reading_any_object(self):
+        for all_runs in (True, False):
+            with self.subTest(all_runs=all_runs), patch.object(self.store, "paginate", return_value=[
+                {"Contents": [{"Key": "skills-old/v1/1503371727/123/1/app.zip"}]}
+            ]):
+                with self.assertRaisesRegex(ValueError, "prefix"):
+                    list(transfer.keys(self.store, all_runs=all_runs))
+
+    def test_release_main_keeps_exact_key_and_30_day_tag_without_listing(self):
+        stage = self.folder / "release"
+        payload = {"skills-v1.2.3.zip": b"package", "SHA256SUMS": b"checksums"}
+        os.environ.update(ARTIFACT_PATH=str(stage), ARTIFACT_DAYS="30", ARTIFACT_NAME="skills-" + SHA)
+        with patch.object(transfer, "client", return_value=self.store), \
+                patch.object(transfer, "release_payload", return_value=payload) as verified:
+            transfer.main()
+            verified.assert_called_once_with(stage)
+            key, sha = self.prepared()
+            self.assertEqual(key, self.prefix + "1/skills-" + SHA + ".zip")
+            self.assertEqual(self.store.objects[key][1]["Tagging"], "retention=30")
+            os.environ.update(ARTIFACT_OP="download", GITHUB_JOB="publish", GITHUB_RUN_ATTEMPT="2",
+                              ARTIFACT_NAME="", ARTIFACT_ID=key, ARTIFACT_SHA256=sha)
+            transfer.main()
+        self.assertEqual({f.name: f.read_bytes() for f in stage.iterdir()}, payload)
+        self.assertEqual(self.store.listed, [])
+
+    def test_release_rejects_wrong_job_key_or_retention_before_client(self):
+        key = self.prefix + "1/skills-" + SHA + ".zip"
+        os.environ.update(ARTIFACT_PATH=str(self.folder / "release"), ARTIFACT_DAYS="30",
+                          ARTIFACT_NAME="skills-" + SHA)
+        with patch.object(transfer, "client") as client:
+            for change in (dict(ARTIFACT_DAYS="7"), dict(GITHUB_JOB="publish"), dict(ARTIFACT_OP="other"),
+                           dict(ARTIFACT_NAME="../x"), dict(ARTIFACT_PATH=str(self.source))):
+                with self.subTest(change=change), patch.dict(os.environ, change), self.assertRaises(ValueError):
+                    transfer.main()
+            os.environ.update(GITHUB_JOB="publish", ARTIFACT_OP="download", ARTIFACT_NAME="",
+                              ARTIFACT_ID=key, ARTIFACT_SHA256="b" * 64)
+            for change in (dict(ARTIFACT_ID=""), dict(ARTIFACT_SHA256=""), dict(ARTIFACT_SHA256="bad"),
+                           dict(GITHUB_JOB="prepare"), dict(ARTIFACT_ID=key.replace(SHA, "b" * 40)),
+                           dict(ARTIFACT_ID=key.removeprefix("skills/")), dict(ARTIFACT_ID="else/" + key)):
+                with self.subTest(change=change), patch.dict(os.environ, change), \
+                        self.assertRaises((ValueError, FileNotFoundError)):
+                    transfer.main()
+            client.assert_not_called()
+
+    def test_release_does_not_accept_extra_files_or_symlinks(self):
+        stage = self.folder / "release"
+        stage.mkdir()
+        (stage / "skills-v1.2.3.zip").write_bytes(b"fixture")
+        (stage / "SHA256SUMS").write_bytes(b"test")
+        os.environ.update(ARTIFACT_NAME="skills-" + SHA, ARTIFACT_PATH=str(stage), ARTIFACT_DAYS="30")
+        with patch.object(transfer, "client") as client:
+            for name in (".config", "output.log", "skills-v2.0.0.zip"):
+                with self.subTest(name=name):
+                    extra = stage / name
+                    extra.write_bytes(b"extra")
+                    with self.assertRaisesRegex(ValueError, "清单|one release ZIP"):
+                        transfer.main()
+                    extra.unlink()
+            (stage / "SHA256SUMS").unlink()
+            (stage / "SHA256SUMS").symlink_to(self.folder / "elsewhere")
+            with self.assertRaisesRegex(ValueError, "普通文件"):
+                transfer.main()
+            client.assert_not_called()
+
+    def test_no_credentials_fallback(self):
+        with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(ValueError, "temporary"):
+            transfer.client()
+
+    def test_cli_does_not_echo_storage_errors(self):
+        with patch.object(sys, "argv", ["transfer.py"]), \
+                patch.object(transfer, "main", side_effect=RuntimeError("private-bucket/private-path")), \
+                self.assertRaises(SystemExit) as error:
+            transfer.cli()
+        self.assertEqual(str(error.exception), "Artifact upload failed (RuntimeError)")
+        self.assertTrue(error.exception.__suppress_context__)
 
     def test_missing_and_mismatch(self):
         with self.assertRaises(FileNotFoundError):

@@ -12,9 +12,34 @@ import zipfile
 
 env = os.environ
 
+# Pin the approved repository variable without publishing the private bucket name.
+BUCKET_SHA256 = "5704038f0cf1b9071b2bf1e656d256be9b7ff184fc8dd16f3e1532dbd705ac18"
+REGION = "ap-southeast-1"
+REPOSITORY_ID = "1503371727"
+ROOT = f"skills/v1/{REPOSITORY_ID}/"
+
+
+def scope():
+    """Validate before OIDC and again at the point of storage access."""
+    bucket = env.get("ARTIFACT_BUCKET", "")
+    if (hashlib.sha256(bucket.encode()).hexdigest() != BUCKET_SHA256
+            or env.get("ARTIFACT_REGION") != REGION):
+        raise ValueError("Unapproved skills artifact destination")
+    if (env.get("GITHUB_REPOSITORY") != "shiyi-work/skills"
+            or env.get("GITHUB_REPOSITORY_ID") != REPOSITORY_ID
+            or env.get("GITHUB_REF") != "refs/heads/main"
+            or env.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+            or env.get("GITHUB_WORKFLOW_REF") != "shiyi-work/skills/.github/workflows/release.yml@refs/heads/main"
+            or not re.fullmatch(r"[0-9a-f]{40}", env.get("GITHUB_SHA", ""))):
+        raise ValueError("Expected the trusted skills release workflow")
+    for field in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
+        if not re.fullmatch(r"[1-9][0-9]*", env.get(field, "")):
+            raise ValueError("Invalid run or attempt")
+    return bucket, ROOT + env["GITHUB_RUN_ID"] + "/"
+
 
 def check_name(name):
-    if not name or name in (".", "..") or re.search(r'[\\/:*?"<>|\x00-\x1f]', name):
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", name):
         raise ValueError("Invalid artifact name")
     return name
 
@@ -73,7 +98,8 @@ def protect_writes(client):
         client.meta.events.register("before-parameter-build.s3." + operation, require_new_object)
 
 
-def upload(s3, bucket, prefix, tmp):
+def upload(s3, tmp, *, payload=None):
+    bucket, prefix = scope()
     name = check_name(env["ARTIFACT_NAME"])
     key = prefix + env["GITHUB_RUN_ATTEMPT"] + "/" + name + ".zip"
     days = int(env["ARTIFACT_DAYS"])
@@ -83,10 +109,14 @@ def upload(s3, bucket, prefix, tmp):
     archive = tmp / "artifact.zip"
     method = zipfile.ZIP_DEFLATED if level else zipfile.ZIP_STORED
     with zipfile.ZipFile(archive, "w", method, compresslevel=level) as z:
-        for f, relative in files(env["ARTIFACT_PATH"]):
-            if f.samefile(archive):
-                continue
-            z.write(f, relative)
+        if payload is not None:
+            for filename, data in payload.items():
+                z.writestr(filename, data)
+        else:
+            for f, relative in files(env["ARTIFACT_PATH"]):
+                if f.samefile(archive):
+                    continue
+                z.write(f, relative)
         if not z.namelist():
             policy = env["ARTIFACT_MISSING"]
             if policy == "error":
@@ -106,9 +136,14 @@ def upload(s3, bucket, prefix, tmp):
     print(f"Uploaded {key} (sha256 {sha})")
 
 
-def keys(s3, bucket, prefix):
+def keys(s3, *, all_runs=False):
+    bucket, prefix = scope()
+    if all_runs:
+        prefix = ROOT
     for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
         for item in page.get("Contents", []):
+            if not item["Key"].startswith(prefix):
+                raise ValueError("Unexpected key outside the requested prefix")
             yield item["Key"]
 
 
@@ -149,7 +184,8 @@ def extract(archive, root, written):
             written.add(target)
 
 
-def download(s3, bucket, prefix, tmp):
+def download(s3, tmp):
+    bucket, prefix = scope()
     name, exact = env["ARTIFACT_NAME"], env["ARTIFACT_ID"]
     pattern = env["ARTIFACT_PATTERN"]
     expected = env.get("ARTIFACT_SHA256", "")
@@ -158,7 +194,7 @@ def download(s3, bucket, prefix, tmp):
     if not name and not pattern and not exact:
         raise ValueError("An artifact name, key or explicit pattern is required")
     # Validate an exact key against the same run/attempt rules without listing the bucket.
-    candidates = (exact,) if exact else keys(s3, bucket, prefix)
+    candidates = (exact,) if exact else keys(s3)
     objects = select(candidates, prefix, int(env["GITHUB_RUN_ATTEMPT"]), name, pattern, exact)
     dest = Path(env["ARTIFACT_PATH"])
     if dest.is_symlink():
@@ -181,32 +217,86 @@ def download(s3, bucket, prefix, tmp):
         print("Verified " + key)
 
 
-def main():
+def client():
+    if not all(env.get(k) for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")):
+        raise ValueError("Missing temporary AWS credentials")
     sys.path.insert(0, env["ARTIFACT_LIB"])
     import boto3
     from botocore.config import Config
-    if not all(env.get(k) for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")):
-        raise ValueError("Missing temporary AWS credentials")
-    s3 = boto3.client("s3", region_name=env["ARTIFACT_REGION"],
-                      config=Config(retries={"mode": "standard", "max_attempts": 4}))
+    s3 = boto3.client("s3", region_name=REGION,
+                      config=Config(ignore_configured_endpoint_urls=True,
+                                    retries={"mode": "standard", "max_attempts": 4}))
     protect_writes(s3)
-    bucket = env["ARTIFACT_BUCKET"]
-    repo = "v1/" + env["GITHUB_REPOSITORY_ID"] + "/"
-    prefix = repo + env["GITHUB_RUN_ID"] + "/"
+    return s3
+
+
+def release_payload(folder):
+    # Only transport the two verified release files. Never archive the runner directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    try:
+        from tools import delivery
+    finally:
+        sys.path.pop(0)
+    packages = list(folder.glob("skills-v*.zip"))
+    if len(packages) != 1:
+        raise ValueError("Expected one release ZIP")
+    version = packages[0].stem.removeprefix("skills-")
+    if not delivery.VERSION.fullmatch(version):
+        raise ValueError("Invalid release version")
+    payload = delivery.read_build(folder, version)
+    delivery.verify_files(version, env["GITHUB_SHA"], payload, new_build=True)
+    return payload
+
+
+def main():
+    _, prefix = scope()
     op = env["ARTIFACT_OP"]
-    if op not in ("upload", "download", "check-new"):
+    name = "skills-" + env["GITHUB_SHA"]
+    if op in ("upload", "check-new"):
+        if env.get("GITHUB_JOB") != "prepare" or env.get("ARTIFACT_NAME") != name:
+            raise ValueError("Unexpected producer or artifact name")
+    elif op == "download":
+        if (env.get("GITHUB_JOB") != "publish" or not env.get("ARTIFACT_ID")
+                or not re.fullmatch(r"[0-9a-f]{64}", env.get("ARTIFACT_SHA256", ""))):
+            raise ValueError("Publishing requires the prepared artifact key and SHA-256")
+        select([env["ARTIFACT_ID"]], prefix, int(env["GITHUB_RUN_ATTEMPT"]), name, "", env["ARTIFACT_ID"])
+    else:
         raise ValueError("Invalid artifact operation")
     if op == "check-new":
-        # Only used inside the serialized, single-build release workflow.
-        # Retry its failed publisher; never rebuild an already stored bundle.
-        suffix = "/" + check_name(env["ARTIFACT_NAME"]) + ".zip"
-        for key in keys(s3, bucket, repo):
-            if key.endswith(suffix):
-                raise RuntimeError(f"Bundle already exists, re-run the failed jobs of run {key.split('/')[2]}")
+        # Optional discovery is restricted to this project. The release path never lists.
+        for key in keys(client(), all_runs=True):
+            match = re.fullmatch(r"([1-9][0-9]*)/[1-9][0-9]*/" + re.escape(name + ".zip"),
+                                 key.removeprefix(ROOT))
+            if match:
+                raise RuntimeError(f"Bundle already exists, re-run the failed jobs of run {match[1]}")
         return
+    path = Path(env["ARTIFACT_PATH"])
+    if path != Path(env["RUNNER_TEMP"]) / "release" or path.is_symlink():
+        raise ValueError("Expected the release staging directory")
     with tempfile.TemporaryDirectory(dir=env["RUNNER_TEMP"]) as folder:
-        {"upload": upload, "download": download}[op](s3, bucket, prefix, Path(folder))
+        if op == "upload":
+            if env.get("ARTIFACT_DAYS") != "30":
+                raise ValueError("Expected 30-day release retention")
+            payload = release_payload(path)
+            upload(client(), Path(folder), payload=payload)
+        else:
+            download(client(), Path(folder))
+
+
+def cli():
+    if sys.argv[1:] == ["--check-context"]:
+        scope()
+        return
+    if sys.argv[1:]:
+        raise SystemExit("Unexpected artifact command")
+    # SDK exceptions can contain bucket names, local paths and signed URLs.
+    try:
+        main()
+    except Exception as exc:
+        operation = env.get("ARTIFACT_OP")
+        stage = operation if operation in ("upload", "download", "check-new") else "transfer"
+        raise SystemExit(f"Artifact {stage} failed ({type(exc).__name__})") from None
 
 
 if __name__ == "__main__":
-    main()
+    cli()
