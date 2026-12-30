@@ -11,15 +11,18 @@
 
 ## 主分支镜像
 
-组织统一镜像服务负责将 `shiyi-log/skills` 的 `main` 快进到 `shiyi-work/skills` 的最新 `main` 提交。服务按五分钟间隔请求 GitHub 调度。[GitHub 可能延迟或丢弃定时事件](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。服务发现个人端落后时会自动创建或复用个人镜像 PR。审查无阻断意见且满足个人端保护规则后，服务才能快进个人 `main`。
+组织统一镜像服务负责将 `shiyi-log/skills` 的 `main` 快进到 `shiyi-work/skills` 的最新 `main` 提交。[GitHub 可能延迟或丢弃定时事件](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。除 GitHub 的五分钟计划外，组织的备用定时器也每五分钟错峰比对两端公开的主线提交。有差异且没有在途任务时，备用定时器会唤醒同一镜像服务。实际完成时间还取决于运行器排队和审查耗时。
+
+两种调度共用同一把同步锁。镜像服务确认个人端落后后，自动创建或复用个人镜像 PR。审查无阻断意见且满足个人端保护规则后，服务才能快进个人 `main`。
 
 只有组织统一镜像服务可写入个人镜像。不要向项目仓库上传私钥或配置个人写入令牌。首次接入和工作流文件发生变更时，由服务维护者复核本项目的来源、目标和工作流文件摘要。若不匹配，先确认差异并更新审核记录，保留摘要检查和分支保护。
 
 ### 判断定时同步是否成功
 
 1. 记录组织 PR 的实际合并 SHA 和合并时间。组织 `main` 更新会触发项目的 `Sync main and releases`，它以只读权限等待两端对齐，最长 20 分钟。
-2. 请服务维护者在组织控制器的 `Scheduled skills main mirror` 中查找合并后的 `schedule` 事件。没有运行记录时核对定时入口是否启用。已有运行但未执行时，分别检查项目开关、调用来源和运行器队列。
-3. 查看个人镜像 PR 的审查结果和分支规则执行记录。确认更新由镜像 App 完成，旧提交是新提交的祖先，个人和组织 `main` 指向同一 SHA。控制器推送、手动补跑或两端原本一致都无法单独证明定时快进成功。
+2. 请服务维护者核对合并后的调度来源。GitHub 原生调度在 `Scheduled skills main mirror` 下产生 `schedule` 事件。备用调度在 `skills main mirror` 下产生 `workflow_dispatch` 事件，须核实专属 App 的身份，并将运行 ID 与定时器记录对应。维护者手动派发也会产生同名事件。
+3. 若两个入口都没有记录，检查定时器状态及最近一次比对结果。已有运行但未执行时，分别检查项目开关、调用来源和运行器队列。
+4. 查看个人镜像 PR 的审查结果和分支规则执行记录。确认更新由镜像 App 完成，旧提交是新提交的祖先，个人和组织 `main` 指向同一 SHA。控制器推送、手动补跑或两端原本一致都无法单独证明定时快进成功。
 
 项目核验超时后，由服务维护者确认是否需要单独补做同步。确认完成后在组织 `main` 重跑失败的核验任务，或手动运行 `Sync main and releases` 并将版本留空。重跑核验不会触发写入。
 
